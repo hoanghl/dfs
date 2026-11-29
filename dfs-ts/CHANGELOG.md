@@ -8,3 +8,4 @@
 - `core/frame.ts` `onFrame` decodes a frame once for every role; processors `switch` on `packet.id`.
 - `DataProcessor`: asks DNS for the Master on start, retries every `retryMs` (default 1 s) while DNS has none, then notifies it; unlike Rust, which gives up.
 - `index.ts` exports `NodeDriver`, `DnsProcessor`, `MasterProcessor`, `DataProcessor`, `Cluster` and the core types; README status is M1.1.
+- Codec: `Heartbeat` (id 1, 2-byte port) and `HeartbeatAck` (id 2, ASCII `ip:port` node id), new `invalid_node_id` error, ASCII helpers in `bytes.ts`; golden bytes confirmed against the Rust build.

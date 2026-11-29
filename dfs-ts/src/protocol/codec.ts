@@ -8,6 +8,9 @@
  */
 
 import {
+  asciiToBytes,
+  bytesToAscii,
+  ipv4ToBytes,
   readIpv4,
   readU16BE,
   readU32BE,
@@ -16,9 +19,12 @@ import {
   writeU32BE,
   writeU8,
 } from "./bytes.js";
+import type { NodeAddress } from "../types.js";
 import {
   createAskIp,
   createAskIpAck,
+  createHeartbeat,
+  createHeartbeatAck,
   createNotify,
   PacketId,
   roleFromCode,
@@ -43,6 +49,8 @@ export type ProtocolErrorCode =
   | "invalid_payload_size"
   /** `Notify` carried a role byte outside the role-code table. */
   | "unknown_role"
+  /** `HeartbeatAck` payload is not an ASCII `a.b.c.d:port` node id. */
+  | "invalid_node_id"
   /** Packet id this milestone does not handle (including `Default`, 0). */
   | "unknown_packet";
 
@@ -83,6 +91,17 @@ export function encode(packet: Packet): Uint8Array {
 
 function encodePayload(packet: Packet): Uint8Array {
   switch (packet.id) {
+    case PacketId.Heartbeat: {
+      const payload = new Uint8Array(2);
+      writeU16BE(payload, 0, packet.port);
+      return payload;
+    }
+    case PacketId.HeartbeatAck: {
+      // Both checks throw `RangeError` on a bad value: a caller bug.
+      ipv4ToBytes(packet.node.ip);
+      writeU16BE(new Uint8Array(2), 0, packet.node.port);
+      return asciiToBytes(`${packet.node.ip}:${packet.node.port}`);
+    }
     case PacketId.AskIp: {
       const payload = new Uint8Array(2);
       writeU16BE(payload, 0, packet.port);
@@ -135,6 +154,27 @@ export function decode(frame: Uint8Array): Result<Packet, ProtocolError> {
   }
 
   switch (packetId) {
+    case PacketId.Heartbeat: {
+      if (payloadSize !== 2) {
+        return wrongSize(packetId, "Heartbeat", [2], payloadSize);
+      }
+      return ok(createHeartbeat(readU16BE(frame, FRAME_HEADER_SIZE)));
+    }
+
+    case PacketId.HeartbeatAck: {
+      const text = bytesToAscii(frame, FRAME_HEADER_SIZE, payloadSize);
+      const node = text === null ? null : parseNodeId(text);
+      if (node === null) {
+        return fail({
+          code: "invalid_node_id",
+          message: "HeartbeatAck payload is not an ASCII a.b.c.d:port node id",
+          packetId,
+          actualPayloadSize: payloadSize,
+        });
+      }
+      return ok(createHeartbeatAck(node));
+    }
+
     case PacketId.AskIp: {
       if (payloadSize !== 2) {
         return wrongSize(packetId, "AskIp", [2], payloadSize);
@@ -184,6 +224,28 @@ export function decode(frame: Uint8Array): Result<Packet, ProtocolError> {
         value: packetId,
       });
   }
+}
+
+/**
+ * Parse `a.b.c.d:port`: four octets of 1 to 3 digits (each at most 255), a
+ * colon, then a decimal port of 1 to 5 digits (at most 65535). `null` on
+ * anything else; never throws, unlike `ipv4ToBytes`.
+ */
+function parseNodeId(text: string): NodeAddress | null {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):(\d{1,5})$/.exec(text);
+  if (match === null) {
+    return null;
+  }
+  for (const octet of match.slice(1, 5)) {
+    if (Number(octet) > 255) {
+      return null;
+    }
+  }
+  const port = Number(match[5]);
+  if (port > 65535) {
+    return null;
+  }
+  return { ip: match.slice(1, 5).join("."), port };
 }
 
 function wrongSize(

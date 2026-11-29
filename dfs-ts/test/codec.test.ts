@@ -11,6 +11,8 @@ import {
 import {
   createAskIp,
   createAskIpAck,
+  createHeartbeat,
+  createHeartbeatAck,
   createNotify,
   PacketId,
   type Packet,
@@ -99,6 +101,90 @@ describe("C3 Notify golden bytes", () => {
 
   test("data on 9000", () => {
     expectGolden(createNotify("data", 9000), "0F 00 00 00 03 02 23 28");
+  });
+});
+
+describe("C10 Heartbeat golden bytes", () => {
+  test("port 7888", () => {
+    expectGolden(createHeartbeat(7888), "01 00 00 00 02 1E D0");
+  });
+
+  test("port 1 proves big-endian order", () => {
+    expectGolden(createHeartbeat(1), "01 00 00 00 02 00 01");
+  });
+});
+
+describe("C11 HeartbeatAck golden bytes", () => {
+  test("node 192.168.0.10:9000, ASCII node id", () => {
+    expectGolden(
+      createHeartbeatAck({ ip: "192.168.0.10", port: 9000 }),
+      "02 00 00 00 11 31 39 32 2E 31 36 38 2E 30 2E 31 30 3A 39 30 30 30",
+    );
+  });
+});
+
+describe("C12 Heartbeat and HeartbeatAck round trip", () => {
+  test("extreme ports and IPs", () => {
+    for (const port of [1, 65535]) {
+      expect(expectOk(decode(encode(createHeartbeat(port))))).toEqual(
+        createHeartbeat(port),
+      );
+      for (const ip of ["0.0.0.0", "255.255.255.255"]) {
+        const ack = createHeartbeatAck({ ip, port });
+        expect(expectOk(decode(encode(ack)))).toEqual(ack);
+      }
+    }
+  });
+
+  test("encoding a malformed node is a caller bug and throws", () => {
+    expect(() => encode(createHeartbeatAck({ ip: "10.0.0", port: 1 }))).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      encode(createHeartbeatAck({ ip: "10.0.0.5", port: 65536 })),
+    ).toThrow(RangeError);
+  });
+});
+
+describe("C13 Heartbeat payload size", () => {
+  test("anything but 2 bytes is rejected", () => {
+    for (const size of [0, 1, 3]) {
+      const error = expectError(
+        frameOf(PacketId.Heartbeat, new Array<number>(size).fill(0)),
+        "invalid_payload_size",
+      );
+      expect(error.packetId).toBe(PacketId.Heartbeat);
+      expect(error.expectedPayloadSize).toEqual([2]);
+      expect(error.actualPayloadSize).toBe(size);
+    }
+  });
+});
+
+describe("C14 HeartbeatAck bad node id", () => {
+  const ascii = (text: string): number[] =>
+    Array.from(text, (char) => char.charCodeAt(0));
+
+  const bad: [string, number[]][] = [
+    ["empty (Rust non-IPv4 node)", []],
+    ["no colon", ascii("10.0.0.5")],
+    ["no port", ascii("10.0.0.5:")],
+    ["three octets", ascii("10.0.0:7001")],
+    ["octet above 255", ascii("256.0.0.1:7001")],
+    ["port above 65535", ascii("10.0.0.5:65536")],
+    ["trailing character", ascii("10.0.0.5:7001x")],
+    ["non-ASCII byte", [...ascii("10.0.0.5:700"), 0xc3]],
+    ["control character", [...ascii("10.0.0.5:700"), 0x00]],
+  ];
+
+  test("rejected as a value, never a throw", () => {
+    for (const [name, payload] of bad) {
+      const error = expectError(
+        frameOf(PacketId.HeartbeatAck, payload),
+        "invalid_node_id",
+      );
+      expect([name, error.packetId]).toEqual([name, PacketId.HeartbeatAck]);
+      expect(error.actualPayloadSize).toBe(payload.length);
+    }
   });
 });
 
@@ -202,6 +288,13 @@ describe("C9 unknown packet id", () => {
       );
       expect(error.packetId).toBe(packetId);
     }
+  });
+});
+
+describe("C15 ids 1 and 2 are known", () => {
+  test("an empty Heartbeat is a size error, not an unknown packet", () => {
+    expectError(frameOf(PacketId.Heartbeat, []), "invalid_payload_size");
+    expectError(frameOf(PacketId.HeartbeatAck, []), "invalid_node_id");
   });
 });
 

@@ -1,5 +1,6 @@
 /**
- * Big-endian integers and IPv4 conversion over plain `Uint8Array`.
+ * Big-endian integers, IPv4 conversion and printable-ASCII text over plain
+ * `Uint8Array`.
  *
  * Core never touches `Buffer` or other Node globals: the same module has to run
  * unchanged on the mobile runtime. Reads throw `RangeError` outside the buffer,
@@ -127,4 +128,44 @@ export function readIpv4(bytes: Uint8Array, offset: number): string {
     u8At(bytes, offset + 2),
     u8At(bytes, offset + 3),
   ].join(".");
+}
+
+/**
+ * Text as ASCII bytes. Throws `RangeError` on a character outside printable
+ * ASCII (0x20 to 0x7E): the node id is the only text on the wire so far, and
+ * `TextEncoder` is not available in core.
+ */
+export function asciiToBytes(text: string): Uint8Array {
+  const bytes = new Uint8Array(text.length);
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 0x20 || code > 0x7e) {
+      throw new RangeError(`Character at index ${index} is not printable ASCII`);
+    }
+    bytes[index] = code;
+  }
+  return bytes;
+}
+
+/**
+ * Bytes as ASCII text; `null` when any byte is outside printable ASCII. Never
+ * throws, so it is safe on untrusted payloads.
+ */
+export function bytesToAscii(
+  bytes: Uint8Array,
+  offset: number,
+  length: number,
+): string | null {
+  if (offset < 0 || length < 0 || offset + length > bytes.length) {
+    return null;
+  }
+  let text = "";
+  for (let index = offset; index < offset + length; index += 1) {
+    const byte = bytes[index] as number;
+    if (byte < 0x20 || byte > 0x7e) {
+      return null;
+    }
+    text += String.fromCharCode(byte);
+  }
+  return text;
 }
