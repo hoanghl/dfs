@@ -1,5 +1,5 @@
 /**
- * Packets exchanged during initialization, plus the wire codes they share.
+ * Packets exchanged by the nodes (initialization and heartbeat), plus the wire codes they share.
  *
  * A packet is a plain value: no bytes, no I/O. Only `codec.ts` knows the frame
  * layout, and only the platform adapters see sockets.
@@ -8,10 +8,12 @@
 import type { NodeAddress, Role } from "../types.js";
 
 /**
- * Packet ids from the Rust `PacketId`. Only the M1.1 packets are listed; the
- * remaining ids arrive with the milestone that needs them.
+ * Packet ids from the Rust `PacketId`. Only the M1.1 and M1.2 packets are
+ * listed; the remaining ids arrive with the milestone that needs them.
  */
 export const PacketId = {
+  Heartbeat: 1,
+  HeartbeatAck: 2,
   AskIp: 6,
   AskIpAck: 7,
   Notify: 15,
@@ -58,8 +60,37 @@ export interface NotifyPacket {
   readonly port: number;
 }
 
+/** Master → Data: "are you alive?". */
+export interface HeartbeatPacket {
+  readonly id: typeof PacketId.Heartbeat;
+  /** Port the Master listens on; the Data node answers there, not to the TCP peer. */
+  readonly port: number;
+}
+
+/** Data → Master: "alive". */
+export interface HeartbeatAckPacket {
+  readonly id: typeof PacketId.HeartbeatAck;
+  /** The Data node's own advertised address, sent on the wire as ASCII `ip:port`. */
+  readonly node: NodeAddress;
+}
+
 /** Every packet this milestone can encode and decode. */
-export type Packet = AskIpPacket | AskIpAckPacket | NotifyPacket;
+export type Packet =
+  | HeartbeatPacket
+  | HeartbeatAckPacket
+  | AskIpPacket
+  | AskIpAckPacket
+  | NotifyPacket;
+
+/** Build a `Heartbeat` packet. */
+export function createHeartbeat(port: number): HeartbeatPacket {
+  return { id: PacketId.Heartbeat, port };
+}
+
+/** Build a `HeartbeatAck` packet. */
+export function createHeartbeatAck(node: NodeAddress): HeartbeatAckPacket {
+  return { id: PacketId.HeartbeatAck, node };
+}
 
 /** Build an `AskIp` packet. */
 export function createAskIp(port: number): AskIpPacket {
