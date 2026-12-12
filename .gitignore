@@ -69,6 +69,3 @@ data/
 # dfs-ts (TypeScript package)
 dfs-ts/node_modules/
 dfs-ts/dist/
-# dfs-cli (Bun CLI)
-dfs-cli/node_modules/
-dfs-cli/dist/
