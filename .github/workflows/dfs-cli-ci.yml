@@ -1,0 +1,38 @@
+name: dfs-cli
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "dfs-cli/**"
+      - ".github/workflows/dfs-cli-ci.yml"
+  pull_request:
+    paths:
+      - "dfs-cli/**"
+      - ".github/workflows/dfs-cli-ci.yml"
+
+defaults:
+  run:
+    working-directory: dfs-cli
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Test
+        run: bun test
+
+      - name: Build
+        run: bun run build
