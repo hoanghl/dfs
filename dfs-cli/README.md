@@ -1,6 +1,14 @@
 # `dfs-cli` — the `dfs` command
 
-Bun + TypeScript command-line interface for the DFS cluster. Status: template only, no commands yet.
+Bun + TypeScript command-line interface for the DFS cluster. Status: `dfs serve` validates its flags; it does not start a node yet.
+
+## `dfs serve`
+
+```text
+dfs serve --role <dns|master|data> [options]
+```
+
+Run `bun run dev -- serve --help` for the options.
 
 ## Commands
 
@@ -21,9 +29,12 @@ dfs-cli/
 ├── src/
 │   ├── main.ts           entry (shebang): wires argv and console into run()
 │   ├── cli.ts            run(argv, io, commands) → exit code; help, version, dispatch
-│   └── commands/
-│       ├── command.ts    Command and Io types
-│       └── index.ts      COMMANDS registry
+│   ├── commands/
+│   │   ├── command.ts    Command and Io types
+│   │   ├── index.ts      COMMANDS registry
+│   │   └── serve.ts      `dfs serve`: flag parsing and help
+│   └── platform/
+│       └── address.ts    parse `ip:port` and bounded integers
 └── test/                 bun test
 ```
 
