@@ -2,8 +2,9 @@
  * Cluster membership: which nodes exist and when each one was last heard from.
  *
  * State only, no I/O: members live in a `Map` keyed `"ip:port"`, the same id Rust
- * builds from `SocketAddrV4`. Expiry is deliberately absent here; M1.2 reads
- * `lastSeen` to mark a node down after two missed heartbeats.
+ * builds from `SocketAddrV4`. Expiry is deliberately absent here: M1.2 only
+ * refreshes `lastSeen` on each heartbeat ack; marking a node down after missed
+ * heartbeats waits for M2.2.
  */
 
 import type { NodeAddress, Role } from "../types.js";
@@ -13,7 +14,7 @@ export interface ClusterMember {
   /** Address the node listens on; also the map key. */
   readonly address: NodeAddress;
   readonly role: Role;
-  /** `now` at the last upsert, in epoch milliseconds; the heartbeat timer will read it. */
+  /** `now` at the last upsert or touch, in epoch milliseconds; M2.2 will read it to mark nodes down. */
   readonly lastSeen: number;
 }
 
@@ -39,6 +40,19 @@ export class Cluster {
    */
   upsert(address: NodeAddress, role: Role, now: number): ClusterMember {
     const member: ClusterMember = { address, role, lastSeen: now };
+    this.members.set(memberKey(address), member);
+    return member;
+  }
+
+  /**
+   * Refresh `lastSeen` of a known member and keep its role.
+   *
+   * Unlike `upsert`, an unknown address is not added: returns `undefined`.
+   */
+  touch(address: NodeAddress, now: number): ClusterMember | undefined {
+    const known = this.members.get(memberKey(address));
+    if (known === undefined) return undefined;
+    const member: ClusterMember = { ...known, lastSeen: now };
     this.members.set(memberKey(address), member);
     return member;
   }

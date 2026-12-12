@@ -1,6 +1,10 @@
 /**
- * Master processor: announces itself to DNS and records every node that
- * notifies it.
+ * Master processor: announces itself to DNS, records every node that notifies
+ * it, and heartbeats its Data members.
+ *
+ * The heartbeat timer is `nextDeadline()` plus a `timeout` input, so the
+ * driver's injected clock runs it. A `HeartbeatAck` only refreshes a known
+ * member; nodes join through `Notify` alone. Marking nodes down waits for M2.2.
  *
  * Unlike the Rust Master, the role byte of a `Notify` is trusted: a peer Master
  * is recorded as a master instead of being filed as Data. The IP always comes
@@ -9,28 +13,54 @@
  */
 
 import { encode } from "../protocol/codec.js";
-import { createNotify, PacketId, type NotifyPacket, type Packet } from "../protocol/packets.js";
+import {
+  createHeartbeat,
+  createNotify,
+  PacketId,
+  type HeartbeatAckPacket,
+  type NotifyPacket,
+  type Packet,
+} from "../protocol/packets.js";
 import type { NodeAddress } from "../types.js";
 import type { Cluster } from "./cluster.js";
 import { onFrame, type FrameInput } from "./frame.js";
 import type { Input, Output, Processor } from "./processor.js";
 
-/** The Master role: joins through DNS on start, then records every `Notify` sender. */
+/** Rust's `interval_heartbeat`: 20 s between heartbeats. */
+export const DEFAULT_HEARTBEAT_MS = 20_000;
+
+/** Tunables of {@link MasterProcessor}. */
+export interface MasterOptions {
+  /** Milliseconds between heartbeats; defaults to {@link DEFAULT_HEARTBEAT_MS}. */
+  readonly heartbeatMs?: number;
+}
+
+/** The Master role: joins through DNS on start, records every `Notify` sender and heartbeats Data members. */
 export class MasterProcessor implements Processor {
+  private port: number | null = null;
+  private nextHeartbeatAt: number | null = null;
+  private readonly heartbeatMs: number;
+
   /**
    * @param dns Where the startup `Notify` goes.
    * @param cluster Membership store the notifying nodes are recorded in.
+   * @param options Heartbeat interval.
    */
   constructor(
     private readonly dns: NodeAddress,
     private readonly cluster: Cluster,
-  ) {}
+    options: MasterOptions = {},
+  ) {
+    this.heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+  }
 
-  /** React to one input: notify DNS on `started`, record members from `Notify` frames. */
+  /** React to one input: notify DNS on `started`, heartbeat on `timeout`, record members and acks from frames. */
   handle(input: Input): Output[] {
     switch (input.kind) {
       case "started":
-        return this.onStarted(input.port);
+        return this.onStarted(input.port, input.now);
+      case "timeout":
+        return this.onTimeout(input.now);
       case "frame":
         return onFrame(input, (packet) => this.onPacket(packet, input));
       default:
@@ -38,13 +68,15 @@ export class MasterProcessor implements Processor {
     }
   }
 
-  /** The Master has no timers until the M1.2 heartbeat. */
+  /** When the next heartbeat is due; `null` until `started`. */
   nextDeadline(): number | null {
-    return null;
+    return this.nextHeartbeatAt;
   }
 
-  /** Advertise the bound port so a config of `0` still announces the real one. */
-  private onStarted(port: number): Output[] {
+  /** Advertise the bound port so a config of `0` still announces the real one, and arm the first heartbeat. */
+  private onStarted(port: number, now: number): Output[] {
+    this.port = port;
+    this.nextHeartbeatAt = now + this.heartbeatMs;
     return [
       { kind: "send", to: this.dns, bytes: encode(createNotify("master", port)) },
       {
@@ -56,11 +88,37 @@ export class MasterProcessor implements Processor {
     ];
   }
 
+  /**
+   * Send `Heartbeat(port)` to every Data member when the tick is due.
+   *
+   * The next tick counts from `now`, so a late timer causes no catch-up burst,
+   * and it moves even with no members: a past deadline would spin the driver.
+   * An early `timeout` does nothing. Peer Masters get no heartbeat (M2.4).
+   */
+  private onTimeout(now: number): Output[] {
+    if (this.port === null || this.nextHeartbeatAt === null || now < this.nextHeartbeatAt) return [];
+    this.nextHeartbeatAt = now + this.heartbeatMs;
+
+    const bytes = encode(createHeartbeat(this.port));
+    const targets = this.cluster.list().filter((member) => member.role === "data");
+    return [
+      ...targets.map((member) => ({ kind: "send", to: member.address, bytes }) as const),
+      {
+        kind: "log",
+        level: "debug",
+        message: "master sent heartbeats",
+        meta: { count: targets.length },
+      },
+    ];
+  }
+
   /** Route one decoded packet; packets the Master does not own are ignored. */
   private onPacket(packet: Packet, input: FrameInput): Output[] {
     switch (packet.id) {
       case PacketId.Notify:
         return this.onNotify(packet, input);
+      case PacketId.HeartbeatAck:
+        return this.onHeartbeatAck(packet, input);
       default:
         return [];
     }
@@ -88,6 +146,35 @@ export class MasterProcessor implements Processor {
         level: "info",
         message: "master recorded member",
         meta: { address: member.address, role: member.role },
+      },
+    ];
+  }
+
+  /**
+   * Refresh `lastSeen` of the acking member; an unknown sender is logged, not added.
+   *
+   * The key is the socket IP plus the ack's port, as for `Notify`: the IP inside
+   * the ack is not trusted.
+   */
+  private onHeartbeatAck(packet: HeartbeatAckPacket, input: FrameInput): Output[] {
+    const address: NodeAddress = { ip: input.peer.ip, port: packet.node.port };
+    const member = this.cluster.touch(address, input.now);
+    if (member === undefined) {
+      return [
+        {
+          kind: "log",
+          level: "warn",
+          message: "master ignored heartbeat ack",
+          meta: { address, peer: input.peer },
+        },
+      ];
+    }
+    return [
+      {
+        kind: "log",
+        level: "debug",
+        message: "master refreshed member",
+        meta: { address: member.address },
       },
     ];
   }

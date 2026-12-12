@@ -2,23 +2,31 @@ import { describe, expect, test } from "bun:test";
 
 import { Cluster } from "../src/core/cluster.ts";
 import { DnsProcessor } from "../src/core/dns.ts";
-import { MasterProcessor } from "../src/core/master.ts";
+import { DEFAULT_HEARTBEAT_MS, MasterProcessor } from "../src/core/master.ts";
 import { NodeDriver } from "../src/driver/driver.ts";
 import { decode, encode } from "../src/protocol/codec.ts";
-import { createAskIp, createAskIpAck, createNotify, type Packet } from "../src/protocol/packets.ts";
+import {
+  createAskIp,
+  createAskIpAck,
+  createHeartbeat,
+  createHeartbeatAck,
+  createNotify,
+  type Packet,
+} from "../src/protocol/packets.ts";
 import type { NodeAddress } from "../src/types.ts";
 import { createManualClock, createMemoryNetwork, createRecordingLogger, settle } from "./memory-platform.ts";
 
 const DNS: NodeAddress = { ip: "10.0.0.1", port: 53 };
 const MASTER: NodeAddress = { ip: "10.0.0.4", port: 7000 };
 const DATA: NodeAddress = { ip: "10.0.0.5", port: 7001 };
+const DATA2: NodeAddress = { ip: "10.0.0.8", port: 7004 };
 const PEER_MASTER: NodeAddress = { ip: "10.0.0.6", port: 7002 };
 const STRANGER: NodeAddress = { ip: "10.0.0.7", port: 7003 };
 const NOW = 1_000;
 
-function setup() {
+function setup(heartbeatMs?: number) {
   const cluster = new Cluster();
-  const master = new MasterProcessor(DNS, cluster);
+  const master = new MasterProcessor(DNS, cluster, heartbeatMs === undefined ? {} : { heartbeatMs });
   const frame = (packet: Packet, peer: NodeAddress, now = NOW) =>
     master.handle({ kind: "frame", bytes: encode(packet), peer, now });
   return { cluster, master, frame };
@@ -126,6 +134,167 @@ describe("MasterProcessor", () => {
       { kind: "log", level: "warn", message: "dropped undecodable frame" },
     ]);
     expect(master.nextDeadline()).toBeNull();
+  });
+});
+
+describe("MasterProcessor heartbeat", () => {
+  const INTERVAL = DEFAULT_HEARTBEAT_MS;
+  const sends = (outputs: ReturnType<MasterProcessor["handle"]>) =>
+    outputs.flatMap((output) => (output.kind === "send" ? [output] : []));
+
+  /** Started master with two Data members and one peer Master. */
+  function started(heartbeatMs?: number) {
+    const ctx = setup(heartbeatMs);
+    ctx.master.handle({ kind: "started", port: MASTER.port, now: NOW });
+    ctx.frame(createNotify("data", DATA.port), DATA);
+    ctx.frame(createNotify("data", DATA2.port), DATA2);
+    ctx.frame(createNotify("master", PEER_MASTER.port), PEER_MASTER);
+    return ctx;
+  }
+
+  test("H1 started schedules the first heartbeat one interval later and keeps the dns notify", () => {
+    const { master } = setup();
+
+    const outputs = master.handle({ kind: "started", port: MASTER.port, now: NOW });
+
+    expect(master.nextDeadline()).toBe(NOW + INTERVAL);
+    expect(outputs[0]).toEqual({
+      kind: "send",
+      to: DNS,
+      bytes: encode(createNotify("master", MASTER.port)),
+    });
+  });
+
+  test("H2 a due timeout heartbeats Data members only and re-arms", () => {
+    const { master } = started();
+    const due = NOW + INTERVAL;
+
+    const outputs = master.handle({ kind: "timeout", now: due });
+
+    const heartbeat = encode(createHeartbeat(MASTER.port));
+    expect(sends(outputs)).toEqual([
+      { kind: "send", to: DATA, bytes: heartbeat },
+      { kind: "send", to: DATA2, bytes: heartbeat },
+    ]);
+    expect(master.nextDeadline()).toBe(due + INTERVAL);
+  });
+
+  test("a late timeout re-arms from now, with no catch-up burst", () => {
+    const { master } = started();
+    const late = NOW + 3 * INTERVAL + 5;
+
+    expect(sends(master.handle({ kind: "timeout", now: late }))).toHaveLength(2);
+
+    expect(master.nextDeadline()).toBe(late + INTERVAL);
+  });
+
+  test("H3 an early timeout sends nothing and keeps the deadline", () => {
+    const { master } = started();
+
+    const outputs = master.handle({ kind: "timeout", now: NOW + INTERVAL - 1 });
+
+    expect(outputs).toEqual([]);
+    expect(master.nextDeadline()).toBe(NOW + INTERVAL);
+  });
+
+  test("H4 a due tick with no Data members sends nothing and still re-arms", () => {
+    const { master, frame } = setup();
+    master.handle({ kind: "started", port: MASTER.port, now: NOW });
+    frame(createNotify("master", PEER_MASTER.port), PEER_MASTER);
+    const due = NOW + INTERVAL;
+
+    const outputs = master.handle({ kind: "timeout", now: due });
+
+    expect(sends(outputs)).toEqual([]);
+    expect(master.nextDeadline()).toBe(due + INTERVAL);
+  });
+
+  test("a timeout before started does nothing", () => {
+    const { master } = setup();
+
+    expect(master.handle({ kind: "timeout", now: NOW + INTERVAL })).toEqual([]);
+    expect(master.nextDeadline()).toBeNull();
+  });
+
+  test("heartbeatMs is configurable", () => {
+    const { master } = setup(500);
+
+    master.handle({ kind: "started", port: MASTER.port, now: NOW });
+
+    expect(master.nextDeadline()).toBe(NOW + 500);
+    master.handle({ kind: "timeout", now: NOW + 500 });
+    expect(master.nextDeadline()).toBe(NOW + 1000);
+  });
+
+  test("H5 an ack refreshes lastSeen and keeps the role; the payload ip is ignored", () => {
+    const { cluster, frame } = started();
+    const later = NOW + 7_000;
+
+    // The socket IP identifies the member; the ip inside the ack is not trusted.
+    const outputs = frame(
+      createHeartbeatAck({ ip: "192.168.9.9", port: DATA.port }),
+      { ip: DATA.ip, port: 61_000 },
+      later,
+    );
+
+    expect(cluster.get(DATA)).toEqual({ address: DATA, role: "data", lastSeen: later });
+    expect(cluster.get(DATA2)?.lastSeen).toBe(NOW);
+    expect(cluster.list()).toHaveLength(3);
+    expect(outputs).toMatchObject([{ kind: "log", level: "debug" }]);
+  });
+
+  test("an ack from a peer Master keeps it a master", () => {
+    const { cluster, frame } = started();
+
+    frame(createHeartbeatAck(PEER_MASTER), PEER_MASTER, NOW + 1);
+
+    expect(cluster.get(PEER_MASTER)).toEqual({ address: PEER_MASTER, role: "master", lastSeen: NOW + 1 });
+  });
+
+  test("H6 an ack from an unknown node logs a warning and leaves the cluster unchanged", () => {
+    const { cluster, frame } = started();
+    const before = cluster.list();
+
+    const outputs = frame(createHeartbeatAck(STRANGER), STRANGER, NOW + 1);
+
+    expect(outputs).toMatchObject([
+      { kind: "log", level: "warn", message: "master ignored heartbeat ack" },
+    ]);
+    expect(cluster.list()).toEqual(before);
+  });
+});
+
+describe("Master heartbeat on the driver", () => {
+  test("H7 advancing the injected clock one interval sends the heartbeats", async () => {
+    const network = createMemoryNetwork();
+    const received: Packet[] = [];
+    await network.createTransport(DATA.ip).listen(DATA.port, (frame) => {
+      const decoded = decode(frame);
+      if (decoded.ok) received.push(decoded.value);
+    });
+    const cluster = new Cluster();
+    cluster.upsert(DATA, "data", NOW);
+    const clock = createManualClock();
+    const master = new NodeDriver(
+      new MasterProcessor(DNS, cluster, { heartbeatMs: 500 }),
+      network.createTransport(MASTER.ip),
+      clock,
+      createRecordingLogger(),
+    );
+    await master.start(MASTER.port);
+
+    clock.advance(499);
+    await settle();
+    expect(received).toEqual([]);
+
+    clock.advance(1);
+    await settle();
+    expect(received).toEqual([createHeartbeat(MASTER.port)]);
+
+    clock.advance(500);
+    await settle();
+    expect(received).toHaveLength(2);
+    await master.stop();
   });
 });
 
