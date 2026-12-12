@@ -6,7 +6,7 @@ Status: **M1.1** (initialization) and the Master side of **M1.2** (heartbeat). T
 
 ## Install
 
-`dfs-cli`, in this repo, links the source with `"dfs-core": "file:../dfs-ts"`. Other apps install the published package:
+Apps, including `dfs-cli` in this repo, install the published package:
 
 1. Create a classic personal access token with only the `read:packages` scope. GitHub asks for one even to install a public package.
 2. Add `.npmrc` to the app's root. It holds no secret, so it can be committed:

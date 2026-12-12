@@ -1,6 +1,6 @@
 # `dfs-cli` — the `dfs` command
 
-Bun + TypeScript command-line interface for the DFS cluster. Status: `dfs serve` validates its flags; it does not start a node yet.
+Bun + TypeScript command-line interface for the DFS cluster. Status: `dfs serve` runs a DNS, Master or Data node. There are no file commands yet.
 
 ## `dfs serve`
 
@@ -8,12 +8,35 @@ Bun + TypeScript command-line interface for the DFS cluster. Status: `dfs serve`
 dfs serve --role <dns|master|data> [options]
 ```
 
-Run `bun run dev -- serve --help` for the options.
+It runs one node in the foreground until Ctrl+C or SIGTERM. Run `dfs serve --help` for the options.
+
+On one host, in three terminals (from source, write `bun run dev --` in place of `dfs`):
+
+```bash
+dfs serve --role dns
+dfs serve --role master --dns 127.0.0.1:7889
+dfs serve --role data   --dns 127.0.0.1:7889 --port 7890   # 7888 is the Master's
+```
+
+- **Start DNS first.** A Master or Data node that cannot reach DNS logs `send failed` and does not try again; restart it. A Data node started before the Master does keep asking.
+- **Across machines**, give `--dns` the DNS host's LAN IP, even to a Master on that host: DNS records the Master's address from the connection, and `127.0.0.1` is useless to other machines.
+- A Data node does not answer the Master's heartbeats yet (TOM-41).
+
+Stdout carries the startup line; logs go to stderr.
+
+## Install
+
+`dfs-core` comes from GitHub Packages, which asks for a token with the `read:packages` scope. With `GITHUB_PACKAGES_TOKEN` in the repo root's `.env`:
+
+```bash
+bun --env-file=../.env install
+```
+
+Or export `GITHUB_PACKAGES_TOKEN` and run `bun install`. A change in `dfs-ts` reaches the CLI only after a release.
 
 ## Commands
 
 ```bash
-bun install
 bun run dev -- --help   # run from source
 bun run typecheck       # tsc --noEmit
 bun test
@@ -32,8 +55,12 @@ dfs-cli/
 │   ├── commands/
 │   │   ├── command.ts    Command and Io types
 │   │   ├── index.ts      COMMANDS registry
-│   │   └── serve.ts      `dfs serve`: flag parsing and help
-│   └── platform/
+│   │   └── serve.ts      `dfs serve`: flags, role → processor → NodeDriver
+│   └── platform/         Node adapters for `dfs-core`
+│       ├── node.ts       the set `serve` runs on
+│       ├── tcp.ts        Transport: one TCP connection per frame
+│       ├── clock.ts      Clock
+│       ├── logger.ts     Logger
 │       └── address.ts    parse `ip:port` and bounded integers
 └── test/                 bun test
 ```
@@ -45,5 +72,3 @@ dfs-cli/
 3. Test it through `run([...], io, [command])` with a captured `Io`.
 
 Exit codes: `0` ok, `1` command failed, `2` usage error.
-
-`dfs-core` is not a dependency yet; add it when the first command needs it.

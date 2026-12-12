@@ -1,9 +1,6 @@
 import { isIPv4 } from "node:net";
 
-export interface Address {
-  readonly ip: string;
-  readonly port: number;
-}
+import type { NodeAddress } from "dfs-core";
 
 /** A whole number in `[min, max]` written in plain digits, or `null`. */
 export function parseInteger(text: string, min: number, max: number): number | null {
@@ -13,7 +10,7 @@ export function parseInteger(text: string, min: number, max: number): number | n
 }
 
 /** Parse `ip:port` with a dotted-quad IPv4 and a port a node can be reached on, or `null`. */
-export function parseAddress(text: string): Address | null {
+export function parseAddress(text: string): NodeAddress | null {
   const parts = text.split(":");
   if (parts.length !== 2) return null;
 

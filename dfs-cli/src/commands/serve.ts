@@ -1,21 +1,30 @@
 import { isIPv4 } from "node:net";
 import { parseArgs } from "node:util";
 
-import { parseAddress, parseInteger, type Address } from "../platform/address.ts";
+import {
+  Cluster,
+  DataProcessor,
+  DEFAULT_HEARTBEAT_MS,
+  DEFAULT_RETRY_MS,
+  DnsProcessor,
+  MasterProcessor,
+  NodeDriver,
+  type NodeAddress,
+  type Processor,
+} from "dfs-core";
+
+import { parseAddress, parseInteger } from "../platform/address.ts";
+import { LOG_LEVELS, type LogLevel } from "../platform/logger.ts";
+import { nodePlatform, type Platform } from "../platform/node.ts";
 import type { Command } from "./command.ts";
 
 const ROLES = ["dns", "master", "data"] as const;
-const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 
 const DNS_PORT = 7889;
 const NODE_PORT = 7888;
 const DEFAULT_HOST = "0.0.0.0";
-const DEFAULT_RETRY_MS = 1_000;
-const DEFAULT_HEARTBEAT_MS = 20_000;
 /** The longest delay `setTimeout` takes; a longer one fires at once. */
 const MAX_DELAY_MS = 2_147_483_647;
-
-export type LogLevel = (typeof LOG_LEVELS)[number];
 
 interface CommonOptions {
   readonly host: string;
@@ -26,8 +35,8 @@ interface CommonOptions {
 export type ServeOptions = CommonOptions &
   (
     | { readonly role: "dns" }
-    | { readonly role: "master"; readonly dns: Address; readonly heartbeatMs: number }
-    | { readonly role: "data"; readonly dns: Address; readonly retryMs: number }
+    | { readonly role: "master"; readonly dns: NodeAddress; readonly heartbeatMs: number }
+    | { readonly role: "data"; readonly dns: NodeAddress; readonly retryMs: number }
   );
 
 export type ParsedServeArgs =
@@ -125,22 +134,59 @@ export function parseServeArgs(args: readonly string[]): ParsedServeArgs {
   };
 }
 
-export const serve: Command = {
-  name: "serve",
-  summary: "run a DNS, Master or Data node until stopped",
-  run(args, io) {
-    const parsed = parseServeArgs(args);
-    switch (parsed.kind) {
-      case "help":
+function buildProcessor(options: ServeOptions): Processor {
+  switch (options.role) {
+    case "dns":
+      return new DnsProcessor(new Cluster());
+    case "master":
+      return new MasterProcessor(options.dns, new Cluster(), { heartbeatMs: options.heartbeatMs });
+    case "data":
+      return new DataProcessor(options.dns, options.retryMs);
+  }
+}
+
+function startupLine(options: ServeOptions, port: number | null): string {
+  const dns = options.role === "dns" ? "" : `, dns ${options.dns.ip}:${options.dns.port}`;
+  return `dfs serve: ${options.role} listening on ${options.host}:${port ?? options.port}${dns}`;
+}
+
+/** Resolves when `signal` aborts; without a signal it never does. */
+function aborted(signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) resolve();
+    else signal?.addEventListener("abort", () => resolve(), { once: true });
+  });
+}
+
+export function createServeCommand(platform: Platform): Command {
+  return {
+    name: "serve",
+    summary: "run a DNS, Master or Data node until stopped",
+    async run(args, io) {
+      const parsed = parseServeArgs(args);
+      if (parsed.kind === "help") {
         io.out(HELP);
         return 0;
-      case "error":
+      }
+      if (parsed.kind === "error") {
         io.err(`dfs serve: ${parsed.message}`);
         io.err("Run 'dfs serve --help' for usage.");
         return 2;
-      case "options":
-        io.out(`dfs serve: starting nodes is not implemented yet; parsed ${JSON.stringify(parsed.options)}`);
-        return 0;
-    }
-  },
-};
+      }
+
+      const { options } = parsed;
+      const logger = platform.createLogger(options.logLevel, io.err);
+      const tcp = platform.createTransport({ host: options.host, logger });
+      const driver = new NodeDriver(buildProcessor(options), tcp.transport, platform.clock, logger);
+
+      // A failed bind rejects here, and `run()` turns that into exit code 1.
+      await driver.start(options.port);
+      io.out(startupLine(options, tcp.boundPort()));
+      await aborted(io.signal);
+      await driver.stop();
+      return 0;
+    },
+  };
+}
+
+export const serve: Command = createServeCommand(nodePlatform);

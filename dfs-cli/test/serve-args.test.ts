@@ -85,11 +85,4 @@ describe("dfs serve", () => {
     expect(err[0]).toStartWith("dfs serve: --role must be");
     expect(out).toEqual([]);
   });
-
-  test("valid flags print the parsed options", async () => {
-    const { io, out } = capture();
-
-    expect(await run(["serve", "--role", "dns"], io)).toBe(0);
-    expect(out[0]).toContain('"role":"dns"');
-  });
 });
