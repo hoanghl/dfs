@@ -1,8 +1,13 @@
 {
-  "name": "dfs-core",
-  "version": "0.0.0",
+  "name": "@hoanghl/dfs-core",
+  "version": "0.1.0",
   "description": "Sans-I/O core for the DFS cluster protocol (TypeScript rewrite)",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hoanghl/dfs.git",
+    "directory": "dfs-ts"
+  },
   "type": "module",
   "sideEffects": false,
   "files": [
@@ -19,11 +24,15 @@
   "engines": {
     "node": ">=20"
   },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test",
-    "check:package": "publint && attw --pack . --ignore-rules cjs-resolves-to-esm"
+    "check:package": "publint && attw --pack . --ignore-rules cjs-resolves-to-esm",
+    "prepack": "rm -rf dist && bun run build"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.2",
