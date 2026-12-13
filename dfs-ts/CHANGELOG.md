@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Codec for the five write packets: `RequestFromClient` (8), `ResponseNodeIp` (9), `ClientUpload` (10), `ClientRequestAck` (12) and `ClientUploadAck` (16), plus the shared `Action` code.
+- Strict UTF-8 helpers in `protocol/bytes.ts`, since core has no `TextEncoder`, and one `isValidFileName` rule in `protocol/filename.ts` for codec, storage and client.
+- Unlike Rust: the last filename byte survives, `ClientUpload` looks for `||` only after the port, and a short payload is an error instead of a panic; `ClientUpload.data` is a view into the decoded frame.
+
 ## 0.1.1 — 2026-12-13
 
 - `DataProcessor` takes a `DataOptions` object with the IP it advertises (`ip`, required) and `retryMs`; it answers each `Heartbeat` with `HeartbeatAck(ip:port)` to the Master learned from `AskIpAck`, not to the frame peer. A heartbeat before joining is logged at `warn` and dropped, where Rust panics.

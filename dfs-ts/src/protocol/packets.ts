@@ -1,5 +1,6 @@
 /**
- * Packets exchanged by the nodes (initialization and heartbeat), plus the wire codes they share.
+ * Packets exchanged by the nodes (initialization, heartbeat and client
+ * writes), plus the wire codes they share.
  *
  * A packet is a plain value: no bytes, no I/O. Only `codec.ts` knows the frame
  * layout, and only the platform adapters see sockets.
@@ -8,7 +9,7 @@
 import type { NodeAddress, Role } from "../types.js";
 
 /**
- * Packet ids from the Rust `PacketId`. Only the M1.1 and M1.2 packets are
+ * Packet ids from the Rust `PacketId`. Only the M1.1 to M1.3 packets are
  * listed; the remaining ids arrive with the milestone that needs them.
  */
 export const PacketId = {
@@ -16,7 +17,12 @@ export const PacketId = {
   HeartbeatAck: 2,
   AskIp: 6,
   AskIpAck: 7,
+  RequestFromClient: 8,
+  ResponseNodeIp: 9,
+  ClientUpload: 10,
+  ClientRequestAck: 12,
   Notify: 15,
+  ClientUploadAck: 16,
 } as const;
 
 export type PacketId = (typeof PacketId)[keyof typeof PacketId];
@@ -33,6 +39,15 @@ export const RoleCode = {
   Dns: 3,
   Client: 4,
 } as const;
+
+/** Wire code for the action a client asks of the Master. */
+export const ActionCode = {
+  Read: 0,
+  Write: 1,
+} as const;
+
+/** What a client wants the cluster to do with a file. */
+export type Action = "read" | "write";
 
 /** Data or Client → DNS: "which node is the current master?". */
 export interface AskIpPacket {
@@ -74,13 +89,61 @@ export interface HeartbeatAckPacket {
   readonly node: NodeAddress;
 }
 
+/** Client → Master: "I want to read or write this file". */
+export interface RequestFromClientPacket {
+  readonly id: typeof PacketId.RequestFromClient;
+  readonly action: Action;
+  /** Port the client listens on; the IP always comes from the socket peer. */
+  readonly port: number;
+  readonly name: string;
+}
+
+/**
+ * Master → Client: the Data node that will take or hold the file.
+ *
+ * `null` means no Data node can take it, which Rust reports as a parse error.
+ */
+export interface ResponseNodeIpPacket {
+  readonly id: typeof PacketId.ResponseNodeIp;
+  readonly node: NodeAddress | null;
+}
+
+/** Client → Data: the file bytes, after the client split on `||`. */
+export interface ClientUploadPacket {
+  readonly id: typeof PacketId.ClientUpload;
+  /** Port the client listens on; the IP always comes from the socket peer. */
+  readonly port: number;
+  readonly name: string;
+  /** A `subarray` view of the decoded frame, not a copy. */
+  readonly data: Uint8Array;
+}
+
+/** Data → Master: "I finished this client's read or write". */
+export interface ClientRequestAckPacket {
+  readonly id: typeof PacketId.ClientRequestAck;
+  readonly action: Action;
+  /** Port the Data node listens on; the IP always comes from the socket peer. */
+  readonly port: number;
+  readonly name: string;
+}
+
+/** Data → Client: "your upload is stored". */
+export interface ClientUploadAckPacket {
+  readonly id: typeof PacketId.ClientUploadAck;
+}
+
 /** Every packet this milestone can encode and decode. */
 export type Packet =
   | HeartbeatPacket
   | HeartbeatAckPacket
   | AskIpPacket
   | AskIpAckPacket
-  | NotifyPacket;
+  | RequestFromClientPacket
+  | ResponseNodeIpPacket
+  | ClientUploadPacket
+  | ClientRequestAckPacket
+  | NotifyPacket
+  | ClientUploadAckPacket;
 
 /** Build a `Heartbeat` packet. */
 export function createHeartbeat(port: number): HeartbeatPacket {
@@ -102,6 +165,43 @@ export function createAskIpAck(master: NodeAddress | null): AskIpAckPacket {
   return { id: PacketId.AskIpAck, master };
 }
 
+/** Build a `RequestFromClient` packet. */
+export function createRequestFromClient(
+  action: Action,
+  port: number,
+  name: string,
+): RequestFromClientPacket {
+  return { id: PacketId.RequestFromClient, action, port, name };
+}
+
+/** Build a `ResponseNodeIp` packet; `null` means no node can take the file. */
+export function createResponseNodeIp(node: NodeAddress | null): ResponseNodeIpPacket {
+  return { id: PacketId.ResponseNodeIp, node };
+}
+
+/** Build a `ClientUpload` packet. */
+export function createClientUpload(
+  port: number,
+  name: string,
+  data: Uint8Array,
+): ClientUploadPacket {
+  return { id: PacketId.ClientUpload, port, name, data };
+}
+
+/** Build a `ClientRequestAck` packet. */
+export function createClientRequestAck(
+  action: Action,
+  port: number,
+  name: string,
+): ClientRequestAckPacket {
+  return { id: PacketId.ClientRequestAck, action, port, name };
+}
+
+/** Build a `ClientUploadAck` packet: an empty payload. */
+export function createClientUploadAck(): ClientUploadAckPacket {
+  return { id: PacketId.ClientUploadAck };
+}
+
 /** Build a `Notify` packet. */
 export function createNotify(role: Role, port: number): NotifyPacket {
   return { id: PacketId.Notify, role, port };
@@ -118,6 +218,23 @@ export function roleToCode(role: Role): number {
       return RoleCode.Dns;
     case "client":
       return RoleCode.Client;
+  }
+}
+
+/** Encode an action for the wire. */
+export function actionToCode(action: Action): number {
+  return action === "read" ? ActionCode.Read : ActionCode.Write;
+}
+
+/** Decode an action byte; `null` for anything outside the table. */
+export function actionFromCode(code: number): Action | null {
+  switch (code) {
+    case ActionCode.Read:
+      return "read";
+    case ActionCode.Write:
+      return "write";
+    default:
+      return null;
   }
 }
 

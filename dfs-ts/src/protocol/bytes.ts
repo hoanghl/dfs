@@ -132,8 +132,8 @@ export function readIpv4(bytes: Uint8Array, offset: number): string {
 
 /**
  * Text as ASCII bytes. Throws `RangeError` on a character outside printable
- * ASCII (0x20 to 0x7E): the node id is the only text on the wire so far, and
- * `TextEncoder` is not available in core.
+ * ASCII (0x20 to 0x7E): the node id is ASCII-only, and `TextEncoder` is not
+ * available in core.
  */
 export function asciiToBytes(text: string): Uint8Array {
   const bytes = new Uint8Array(text.length);
@@ -168,4 +168,118 @@ export function bytesToAscii(
     text += String.fromCharCode(byte);
   }
   return text;
+}
+
+/**
+ * Text as strict UTF-8 bytes. Throws `RangeError` on an unpaired surrogate:
+ * the caller-bug equivalent of a port outside `u16`. `TextEncoder` is not
+ * available in core, so this module owns the encoding.
+ */
+export function utf8ToBytes(text: string): Uint8Array {
+  const bytes: number[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    let codePoint = text.charCodeAt(index);
+    if (codePoint >= 0xd800 && codePoint <= 0xdbff) {
+      const low = text.charCodeAt(index + 1);
+      if (!(low >= 0xdc00 && low <= 0xdfff)) {
+        throw new RangeError(`Unpaired high surrogate at index ${index}`);
+      }
+      codePoint = 0x10000 + ((codePoint - 0xd800) << 10) + (low - 0xdc00);
+      index += 1;
+    } else if (codePoint >= 0xdc00 && codePoint <= 0xdfff) {
+      throw new RangeError(`Unpaired low surrogate at index ${index}`);
+    }
+    appendUtf8(bytes, codePoint);
+  }
+  return Uint8Array.from(bytes);
+}
+
+function appendUtf8(bytes: number[], codePoint: number): void {
+  if (codePoint < 0x80) {
+    bytes.push(codePoint);
+  } else if (codePoint < 0x800) {
+    bytes.push(0xc0 | (codePoint >> 6), 0x80 | (codePoint & 0x3f));
+  } else if (codePoint < 0x10000) {
+    bytes.push(
+      0xe0 | (codePoint >> 12),
+      0x80 | ((codePoint >> 6) & 0x3f),
+      0x80 | (codePoint & 0x3f),
+    );
+  } else {
+    bytes.push(
+      0xf0 | (codePoint >> 18),
+      0x80 | ((codePoint >> 12) & 0x3f),
+      0x80 | ((codePoint >> 6) & 0x3f),
+      0x80 | (codePoint & 0x3f),
+    );
+  }
+}
+
+/**
+ * Strict UTF-8 text; `null` on bad lead or continuation bytes, overlong forms,
+ * surrogates, values above U+10FFFF, or a sequence cut short. Never throws, so
+ * it is safe on untrusted payloads.
+ */
+export function bytesToUtf8(
+  bytes: Uint8Array,
+  offset: number,
+  length: number,
+): string | null {
+  if (offset < 0 || length < 0 || offset + length > bytes.length) {
+    return null;
+  }
+  let text = "";
+  let index = offset;
+  const end = offset + length;
+  while (index < end) {
+    const lead = bytes[index] as number;
+    index += 1;
+    let codePoint: number;
+    let trailing: number;
+    if (lead < 0x80) {
+      codePoint = lead;
+      trailing = 0;
+    } else if (lead >= 0xc2 && lead <= 0xdf) {
+      codePoint = lead & 0x1f;
+      trailing = 1;
+    } else if (lead >= 0xe0 && lead <= 0xef) {
+      codePoint = lead & 0x0f;
+      trailing = 2;
+    } else if (lead >= 0xf0 && lead <= 0xf4) {
+      codePoint = lead & 0x07;
+      trailing = 3;
+    } else {
+      return null;
+    }
+    if (index + trailing > end) {
+      return null;
+    }
+    for (let step = 0; step < trailing; step += 1) {
+      const byte = bytes[index] as number;
+      if ((byte & 0xc0) !== 0x80) {
+        return null;
+      }
+      codePoint = (codePoint << 6) | (byte & 0x3f);
+      index += 1;
+    }
+    if (isIllFormed(codePoint, trailing)) {
+      return null;
+    }
+    text += String.fromCodePoint(codePoint);
+  }
+  return text;
+}
+
+/** Overlong form, surrogate, or above U+10FFFF: none of them is valid UTF-8. */
+function isIllFormed(codePoint: number, trailing: number): boolean {
+  if (trailing === 2 && codePoint < 0x800) {
+    return true;
+  }
+  if (trailing === 3 && codePoint < 0x10000) {
+    return true;
+  }
+  if (codePoint >= 0xd800 && codePoint <= 0xdfff) {
+    return true;
+  }
+  return codePoint > 0x10ffff;
 }
