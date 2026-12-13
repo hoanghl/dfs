@@ -11,13 +11,19 @@ import {
 import {
   createAskIp,
   createAskIpAck,
+  createClientRequestAck,
+  createClientUpload,
+  createClientUploadAck,
   createHeartbeat,
   createHeartbeatAck,
   createNotify,
+  createRequestFromClient,
+  createResponseNodeIp,
   PacketId,
   type Packet,
 } from "../src/protocol/packets.ts";
-import { writeU32BE } from "../src/protocol/bytes.ts";
+import { bytesToUtf8, utf8ToBytes, writeU32BE } from "../src/protocol/bytes.ts";
+import { isValidFileName } from "../src/protocol/filename.ts";
 import type { NodeAddress } from "../src/types.ts";
 
 /** Golden bytes below are captured from the Rust `Packet::to_bytes`. */
@@ -281,7 +287,7 @@ describe("C8 unknown role byte", () => {
 
 describe("C9 unknown packet id", () => {
   test("ids this milestone does not handle", () => {
-    for (const packetId of [0, 18, 255]) {
+    for (const packetId of [0, 11, 18, 255]) {
       const error = expectError(
         frameOf(packetId, []),
         "unknown_packet",
@@ -305,5 +311,221 @@ describe("address value objects", () => {
       id: PacketId.AskIpAck,
       master,
     });
+  });
+});
+
+/** ASCII bytes of a fixture filename; only used where the fixture is ASCII. */
+const asciiBytes = (text: string): number[] =>
+  Array.from(text, (char) => char.charCodeAt(0));
+
+describe("C16 RequestFromClient golden bytes", () => {
+  test("write and read, port 7900, a.txt", () => {
+    expectGolden(
+      createRequestFromClient("write", 7900, "a.txt"),
+      "08 00 00 00 08 01 1E DC 61 2E 74 78 74",
+    );
+    expectGolden(
+      createRequestFromClient("read", 7900, "a.txt"),
+      "08 00 00 00 08 00 1E DC 61 2E 74 78 74",
+    );
+  });
+});
+
+describe("C17 the last filename byte survives", () => {
+  test("C16's bytes decode to a.txt, where Rust returns a.tx", () => {
+    // Rust reads `payload[3..payload_size - 1]`, dropping the final byte.
+    expect(
+      expectOk(decode(fromHex("08 00 00 00 08 01 1E DC 61 2E 74 78 74"))),
+    ).toEqual(createRequestFromClient("write", 7900, "a.txt"));
+  });
+});
+
+describe("C18 ResponseNodeIp", () => {
+  test("golden bytes for 192.168.0.10:7001; empty payload for null", () => {
+    expectGolden(
+      createResponseNodeIp({ ip: "192.168.0.10", port: 7001 }),
+      "09 00 00 00 06 C0 A8 00 0A 1B 59",
+    );
+    expectGolden(createResponseNodeIp(null), "09 00 00 00 00");
+  });
+
+  test("other sizes are invalid_payload_size", () => {
+    for (const size of [2, 5, 7]) {
+      const error = expectError(
+        frameOf(PacketId.ResponseNodeIp, new Array<number>(size).fill(0)),
+        "invalid_payload_size",
+      );
+      expect(error.expectedPayloadSize).toEqual([0, 6]);
+    }
+  });
+});
+
+describe("C19 ClientUpload", () => {
+  test("golden bytes for port 7900, a.txt, hi", () => {
+    expectGolden(
+      createClientUpload(7900, "a.txt", Uint8Array.from(asciiBytes("hi"))),
+      "0A 00 00 00 0B 1E DC 61 2E 74 78 74 7C 7C 68 69",
+    );
+  });
+
+  test("data with || and port 0x7C7C round-trip", () => {
+    const packets = [
+      createClientUpload(7900, "a.txt", Uint8Array.from(asciiBytes("a||b"))),
+      createClientUpload(0x7c7c, "a.txt", Uint8Array.from(asciiBytes("hi"))),
+    ];
+    for (const packet of packets) {
+      expect(expectOk(decode(encode(packet)))).toEqual(packet);
+    }
+  });
+
+  test("a missing separator and empty data are errors", () => {
+    expectError(
+      frameOf(PacketId.ClientUpload, [0x1e, 0xdc, ...asciiBytes("a.txt")]),
+      "missing_separator",
+    );
+    expectError(
+      frameOf(PacketId.ClientUpload, [
+        0x1e,
+        0xdc,
+        ...asciiBytes("a.txt"),
+        0x7c,
+        0x7c,
+      ]),
+      "invalid_payload_size",
+    );
+  });
+
+  test("data is a view into the frame, not a copy", () => {
+    const frame = fromHex("0A 00 00 00 0B 1E DC 61 2E 74 78 74 7C 7C 68 69");
+    const packet = expectOk(decode(frame));
+    if (packet.id !== PacketId.ClientUpload) {
+      throw new Error(`expected a ClientUpload, got id ${packet.id}`);
+    }
+    expect(packet.data.buffer).toBe(frame.buffer);
+    expect(packet.data.byteOffset).toBeGreaterThan(0);
+  });
+});
+
+describe("C20 ClientRequestAck golden bytes", () => {
+  test("write, port 7001, a.txt", () => {
+    expectGolden(
+      createClientRequestAck("write", 7001, "a.txt"),
+      "0C 00 00 00 08 01 1B 59 61 2E 74 78 74",
+    );
+  });
+});
+
+describe("C21 ClientUploadAck", () => {
+  test("golden bytes are empty; any payload is invalid_payload_size", () => {
+    expectGolden(createClientUploadAck(), "10 00 00 00 00");
+    const error = expectError(
+      frameOf(PacketId.ClientUploadAck, [0]),
+      "invalid_payload_size",
+    );
+    expect(error.expectedPayloadSize).toEqual([0]);
+  });
+});
+
+describe("C22 bad action and short payloads", () => {
+  test("an action byte other than 0 or 1 is invalid_action", () => {
+    for (const actionByte of [2, 255]) {
+      const error = expectError(
+        frameOf(PacketId.RequestFromClient, [actionByte, 0x1e, 0xdc, 0x61]),
+        "invalid_action",
+      );
+      expect(error.value).toBe(actionByte);
+      expect(error.packetId).toBe(PacketId.RequestFromClient);
+    }
+  });
+
+  test("shorter than action + port + one name byte", () => {
+    for (const packetId of [
+      PacketId.RequestFromClient,
+      PacketId.ClientRequestAck,
+    ]) {
+      for (const size of [0, 1, 2, 3]) {
+        const error = expectError(
+          frameOf(packetId, new Array<number>(size).fill(0)),
+          "invalid_payload_size",
+        );
+        expect(error.packetId).toBe(packetId);
+        expect(error.actualPayloadSize).toBe(size);
+      }
+    }
+  });
+});
+
+describe("C23 filename rule", () => {
+  test("the shared rule rejects bad names and accepts good ones", () => {
+    const bad = [
+      "",
+      "a/b",
+      "..",
+      ".",
+      "a|b",
+      "a\\b",
+      "\u0001",
+      "a\u007fb",
+      "\ud800",
+      "a".repeat(256),
+    ];
+    for (const name of bad) {
+      expect([name, isValidFileName(name)]).toEqual([name, false]);
+    }
+    for (const name of ["é.txt", "日本", "a".repeat(255)]) {
+      expect([name, isValidFileName(name)]).toEqual([name, true]);
+    }
+  });
+
+  test("a decoded name that breaks the rule is invalid_filename", () => {
+    const invalid = [
+      [0x01, 0x1e, 0xdc, 0xc3, 0x28],
+      [0x01, 0x1e, 0xdc, ...new Array<number>(256).fill(0x61)],
+    ];
+    for (const payload of invalid) {
+      expectError(
+        frameOf(PacketId.RequestFromClient, payload),
+        "invalid_filename",
+      );
+    }
+  });
+
+  test("encoding a bad name or an empty upload throws", () => {
+    expect(() => encode(createRequestFromClient("write", 7900, "a/b"))).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      encode(createClientUpload(7900, "a.txt", new Uint8Array(0))),
+    ).toThrow(RangeError);
+  });
+});
+
+describe("C24 UTF-8 helpers", () => {
+  test("round-trip 2, 3 and 4-byte characters", () => {
+    for (const text of ["é", "日本", "😀"]) {
+      const bytes = utf8ToBytes(text);
+      expect(bytesToUtf8(bytes, 0, bytes.length)).toBe(text);
+    }
+  });
+
+  test("strict decode rejects malformed sequences as a value", () => {
+    const malformed = [
+      [0x80],
+      [0xc0, 0xaf],
+      [0xe0, 0x80, 0x80],
+      [0xed, 0xa0, 0x80],
+      [0xf4, 0x90, 0x80, 0x80],
+      [0xe6, 0x97],
+      [0xc3, 0x28],
+    ];
+    for (const bytes of malformed) {
+      const array = Uint8Array.from(bytes);
+      expect(bytesToUtf8(array, 0, array.length)).toBeNull();
+    }
+  });
+
+  test("encoding an unpaired surrogate throws", () => {
+    expect(() => utf8ToBytes("\ud800")).toThrow(RangeError);
+    expect(() => utf8ToBytes("\udc00")).toThrow(RangeError);
   });
 });

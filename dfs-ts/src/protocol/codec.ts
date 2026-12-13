@@ -10,30 +10,45 @@
 import {
   asciiToBytes,
   bytesToAscii,
+  bytesToUtf8,
   ipv4ToBytes,
   readIpv4,
+  readU8,
   readU16BE,
   readU32BE,
+  utf8ToBytes,
   writeIpv4,
   writeU16BE,
   writeU32BE,
   writeU8,
 } from "./bytes.js";
+import { isValidFileName } from "./filename.js";
 import type { NodeAddress } from "../types.js";
 import {
+  actionFromCode,
+  actionToCode,
   createAskIp,
   createAskIpAck,
+  createClientRequestAck,
+  createClientUpload,
+  createClientUploadAck,
   createHeartbeat,
   createHeartbeatAck,
   createNotify,
+  createRequestFromClient,
+  createResponseNodeIp,
   PacketId,
   roleFromCode,
   roleToCode,
+  type Action,
   type Packet,
 } from "./packets.js";
 
 /** Bytes before the payload: `packetId` + `payloadSize`. */
 export const FRAME_HEADER_SIZE = 5;
+
+/** `|`, the byte `ClientUpload` separates the filename from the data with. */
+const SEPARATOR_CODE = 0x7c;
 
 /** Minimal result type, so protocol failures stay values instead of throws. */
 export type Result<T, E> =
@@ -51,6 +66,12 @@ export type ProtocolErrorCode =
   | "unknown_role"
   /** `HeartbeatAck` payload is not an ASCII `a.b.c.d:port` node id. */
   | "invalid_node_id"
+  /** `RequestFromClient` or `ClientRequestAck` action byte is not 0 or 1. */
+  | "invalid_action"
+  /** A file name the shared rule rejects: length, separator, control or UTF-8. */
+  | "invalid_filename"
+  /** `ClientUpload` has no `||` between its filename and its data. */
+  | "missing_separator"
   /** Packet id this milestone does not handle (including `Default`, 0). */
   | "unknown_packet";
 
@@ -78,7 +99,8 @@ function fail(error: ProtocolError): Result<never, ProtocolError> {
  * Encode one packet into a complete frame.
  *
  * Throws `RangeError` only when a value cannot be put on the wire (port out of
- * `u16` range, malformed IPv4): that is a caller bug, not a decode failure.
+ * `u16` range, malformed IPv4, a filename the rule rejects, an upload with no
+ * data): that is a caller bug, not a decode failure.
  */
 export function encode(packet: Packet): Uint8Array {
   const payload = encodePayload(packet);
@@ -116,13 +138,66 @@ function encodePayload(packet: Packet): Uint8Array {
       writeU16BE(payload, 4, packet.master.port);
       return payload;
     }
+    case PacketId.RequestFromClient: {
+      return encodeActionPortName(packet.action, packet.port, packet.name);
+    }
+    case PacketId.ResponseNodeIp: {
+      if (packet.node === null) {
+        return new Uint8Array(0);
+      }
+      const payload = new Uint8Array(6);
+      writeIpv4(payload, 0, packet.node.ip);
+      writeU16BE(payload, 4, packet.node.port);
+      return payload;
+    }
+    case PacketId.ClientUpload: {
+      if (packet.data.length === 0) {
+        throw new RangeError("ClientUpload needs at least one byte of data");
+      }
+      const name = encodeName(packet.name);
+      const payload = new Uint8Array(4 + name.length + packet.data.length);
+      writeU16BE(payload, 0, packet.port);
+      payload.set(name, 2);
+      payload[2 + name.length] = SEPARATOR_CODE;
+      payload[3 + name.length] = SEPARATOR_CODE;
+      payload.set(packet.data, 4 + name.length);
+      return payload;
+    }
+    case PacketId.ClientRequestAck: {
+      return encodeActionPortName(packet.action, packet.port, packet.name);
+    }
     case PacketId.Notify: {
       const payload = new Uint8Array(3);
       writeU8(payload, 0, roleToCode(packet.role));
       writeU16BE(payload, 1, packet.port);
       return payload;
     }
+    case PacketId.ClientUploadAck: {
+      return new Uint8Array(0);
+    }
   }
+}
+
+/** Validate a name and encode it; throws only on a caller bug. */
+function encodeName(name: string): Uint8Array {
+  if (!isValidFileName(name)) {
+    throw new RangeError(`Invalid file name: ${JSON.stringify(name)}`);
+  }
+  return utf8ToBytes(name);
+}
+
+/** `action` + `port` + `name`, the payload `RequestFromClient` and `ClientRequestAck` share. */
+function encodeActionPortName(
+  action: Action,
+  port: number,
+  name: string,
+): Uint8Array {
+  const nameBytes = encodeName(name);
+  const payload = new Uint8Array(3 + nameBytes.length);
+  writeU8(payload, 0, actionToCode(action));
+  writeU16BE(payload, 1, port);
+  payload.set(nameBytes, 3);
+  return payload;
 }
 
 /**
@@ -197,6 +272,52 @@ export function decode(frame: Uint8Array): Result<Packet, ProtocolError> {
       );
     }
 
+    case PacketId.RequestFromClient: {
+      const fields = decodeActionPortName(packetId, "RequestFromClient", frame, payloadSize);
+      if (!fields.ok) {
+        return fields;
+      }
+      return ok(
+        createRequestFromClient(fields.value.action, fields.value.port, fields.value.name),
+      );
+    }
+
+    case PacketId.ResponseNodeIp: {
+      if (payloadSize === 0) {
+        return ok(createResponseNodeIp(null));
+      }
+      if (payloadSize !== 6) {
+        return wrongSize(packetId, "ResponseNodeIp", [0, 6], payloadSize);
+      }
+      return ok(
+        createResponseNodeIp({
+          ip: readIpv4(frame, FRAME_HEADER_SIZE),
+          port: readU16BE(frame, FRAME_HEADER_SIZE + 4),
+        }),
+      );
+    }
+
+    case PacketId.ClientUpload: {
+      return decodeClientUpload(packetId, frame, payloadSize);
+    }
+
+    case PacketId.ClientRequestAck: {
+      const fields = decodeActionPortName(packetId, "ClientRequestAck", frame, payloadSize);
+      if (!fields.ok) {
+        return fields;
+      }
+      return ok(
+        createClientRequestAck(fields.value.action, fields.value.port, fields.value.name),
+      );
+    }
+
+    case PacketId.ClientUploadAck: {
+      if (payloadSize !== 0) {
+        return wrongSize(packetId, "ClientUploadAck", [0], payloadSize);
+      }
+      return ok(createClientUploadAck());
+    }
+
     case PacketId.Notify: {
       if (payloadSize !== 3) {
         return wrongSize(packetId, "Notify", [3], payloadSize);
@@ -224,6 +345,143 @@ export function decode(frame: Uint8Array): Result<Packet, ProtocolError> {
         value: packetId,
       });
   }
+}
+
+interface ActionPortName {
+  readonly action: Action;
+  readonly port: number;
+  readonly name: string;
+}
+
+/**
+ * Decode `action (u8) + port (u16 BE) + name (rest of payload)`.
+ *
+ * Rust sliced `RequestFromClient`'s name as `payload[3..payload_size - 1]` and
+ * dropped its last byte; here both packets read the name to the end.
+ */
+function decodeActionPortName(
+  packetId: number,
+  packetName: string,
+  frame: Uint8Array,
+  payloadSize: number,
+): Result<ActionPortName, ProtocolError> {
+  if (payloadSize < 4) {
+    return tooShort(packetName, packetId, 4, payloadSize);
+  }
+  const actionByte = readU8(frame, FRAME_HEADER_SIZE);
+  const action = actionFromCode(actionByte);
+  if (action === null) {
+    return fail({
+      code: "invalid_action",
+      message: `${packetName} carries unknown action byte ${actionByte}`,
+      packetId,
+      actualPayloadSize: payloadSize,
+      value: actionByte,
+    });
+  }
+  const name = decodeName(frame, FRAME_HEADER_SIZE + 3, payloadSize - 3);
+  if (name === null) {
+    return invalidFilename(packetName, packetId, payloadSize);
+  }
+  return ok({
+    action,
+    port: readU16BE(frame, FRAME_HEADER_SIZE + 1),
+    name,
+  });
+}
+
+/**
+ * Decode `port (u16 BE) + name + '||' + data`.
+ *
+ * The separator scan starts after the port. Rust scans from byte 0, so a
+ * client listening on port `0x7C7C` (31868) makes its receiver panic.
+ */
+function decodeClientUpload(
+  packetId: number,
+  frame: Uint8Array,
+  payloadSize: number,
+): Result<Packet, ProtocolError> {
+  if (payloadSize < 2) {
+    return tooShort("ClientUpload", packetId, 2, payloadSize);
+  }
+
+  const nameStart = 2;
+  let separator = -1;
+  for (let index = nameStart; index + 1 < payloadSize; index += 1) {
+    if (
+      readU8(frame, FRAME_HEADER_SIZE + index) === SEPARATOR_CODE &&
+      readU8(frame, FRAME_HEADER_SIZE + index + 1) === SEPARATOR_CODE
+    ) {
+      separator = index;
+      break;
+    }
+  }
+  if (separator < 0) {
+    return fail({
+      code: "missing_separator",
+      message: "ClientUpload has no '||' between its filename and its data",
+      packetId,
+      actualPayloadSize: payloadSize,
+    });
+  }
+
+  // A view into the frame, not a copy: callers must not reuse the frame buffer.
+  const data = frame.subarray(FRAME_HEADER_SIZE + separator + 2);
+  if (data.length === 0) {
+    return fail({
+      code: "invalid_payload_size",
+      message: "ClientUpload carries no bytes after its name separator",
+      packetId,
+      actualPayloadSize: payloadSize,
+    });
+  }
+
+  const name = decodeName(
+    frame,
+    FRAME_HEADER_SIZE + nameStart,
+    separator - nameStart,
+  );
+  if (name === null) {
+    return invalidFilename("ClientUpload", packetId, payloadSize);
+  }
+  return ok(createClientUpload(readU16BE(frame, FRAME_HEADER_SIZE), name, data));
+}
+
+/** Strict UTF-8 plus the shared rule; `null` on a name that may not travel. */
+function decodeName(
+  frame: Uint8Array,
+  offset: number,
+  length: number,
+): string | null {
+  const name = bytesToUtf8(frame, offset, length);
+  return name !== null && isValidFileName(name) ? name : null;
+}
+
+function tooShort(
+  packetName: string,
+  packetId: number,
+  minimum: number,
+  actualPayloadSize: number,
+): Result<never, ProtocolError> {
+  return fail({
+    code: "invalid_payload_size",
+    message: `${packetName} payload needs at least ${minimum} bytes, got ${actualPayloadSize}`,
+    packetId,
+    actualPayloadSize,
+  });
+}
+
+function invalidFilename(
+  packetName: string,
+  packetId: number,
+  actualPayloadSize: number,
+): Result<never, ProtocolError> {
+  return fail({
+    code: "invalid_filename",
+    message: `${packetName} carries a file name the rule rejects`,
+    packetId,
+    actualPayloadSize,
+  });
 }
 
 /**
