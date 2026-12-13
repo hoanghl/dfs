@@ -3,13 +3,15 @@
  *
  * Only this module is exported by the package. It publishes the driver, the
  * three role processors of M1.1 (initialization), the Master and Data options
- * of M1.2 (heartbeat), `CombinedProcessor` and the types they are built on.
+ * of M1.2 (heartbeat), `CombinedProcessor`, the `Catalog` of M1.3 and the types
+ * they are built on.
  * `createClient` is not here yet: it lands with M1.3, the first sub-milestone
  * with a client packet.
  */
 
 export type { NodeAddress, NodeConfig, Role } from "./types.js";
 
+export { Catalog } from "./core/catalog.js";
 export { Cluster, memberKey } from "./core/cluster.js";
 export type { ClusterMember } from "./core/cluster.js";
 export { CombinedProcessor } from "./core/combined.js";

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { Catalog } from "../src/core/catalog.ts";
 import { Cluster } from "../src/core/cluster.ts";
 import { DnsProcessor } from "../src/core/dns.ts";
 import { DEFAULT_HEARTBEAT_MS, MasterProcessor } from "../src/core/master.ts";
@@ -8,9 +9,12 @@ import { decode, encode } from "../src/protocol/codec.ts";
 import {
   createAskIp,
   createAskIpAck,
+  createClientRequestAck,
   createHeartbeat,
   createHeartbeatAck,
   createNotify,
+  createRequestFromClient,
+  createResponseNodeIp,
   type Packet,
 } from "../src/protocol/packets.ts";
 import type { NodeAddress } from "../src/types.ts";
@@ -261,6 +265,108 @@ describe("MasterProcessor heartbeat", () => {
       { kind: "log", level: "warn", message: "master ignored heartbeat ack" },
     ]);
     expect(cluster.list()).toEqual(before);
+  });
+});
+
+describe("MasterProcessor uploads", () => {
+  const CLIENT: NodeAddress = { ip: "10.0.0.9", port: 7005 };
+  /** The socket peer of a client: same ip, ephemeral port. */
+  const CLIENT_SOCKET: NodeAddress = { ip: CLIENT.ip, port: 61_000 };
+
+  /** Master with a peer Master and, unless told otherwise, two Data members. */
+  function joined(dataNodes: readonly NodeAddress[] = [DATA, DATA2]) {
+    const cluster = new Cluster();
+    const catalog = new Catalog();
+    const master = new MasterProcessor(DNS, cluster, { catalog });
+    cluster.upsert(PEER_MASTER, "master", NOW);
+    for (const address of dataNodes) cluster.upsert(address, "data", NOW);
+    const frame = (packet: Packet, peer: NodeAddress) =>
+      master.handle({ kind: "frame", bytes: encode(packet), peer, now: NOW });
+    const write = (name: string) =>
+      frame(createRequestFromClient("write", CLIENT.port, name), CLIENT_SOCKET);
+    const reply = (node: NodeAddress | null) => ({
+      kind: "send",
+      to: CLIENT,
+      bytes: encode(createResponseNodeIp(node)),
+    });
+    return { catalog, frame, write, reply };
+  }
+
+  test("U1 a write request is answered on the client's payload port with a Data member", () => {
+    const { write, reply } = joined();
+
+    const outputs = write("a.txt");
+
+    // The peer Master joined first and holds no file, yet it is never picked.
+    expect(outputs).toHaveLength(2);
+    expect(outputs[0]).toEqual(reply(DATA));
+    expect(outputs[1]).toMatchObject({ kind: "log", level: "info", message: "master placed upload" });
+  });
+
+  test("U2 with no Data member the reply carries null", () => {
+    const { write, reply } = joined([]);
+
+    const outputs = write("a.txt");
+
+    expect(outputs[0]).toEqual(reply(null));
+    expect(outputs[1]).toMatchObject({ kind: "log", level: "warn" });
+  });
+
+  test("U3 an ack from a Data member records the file and shifts the next placement", () => {
+    const { catalog, frame, write, reply } = joined();
+
+    const outputs = frame(createClientRequestAck("write", DATA.port, "a.txt"), {
+      ip: DATA.ip,
+      port: 61_000,
+    });
+
+    expect(catalog.holder("a.txt")).toEqual(DATA);
+    expect(outputs).toMatchObject([{ kind: "log", level: "info", message: "master recorded file" }]);
+    expect(write("b.txt")[0]).toEqual(reply(DATA2));
+    expect(write("a.txt")[0]).toEqual(reply(DATA));
+  });
+
+  test("U4 an ack from a non-Data sender or for a read is ignored", () => {
+    const { catalog, frame } = joined();
+
+    const ignored = [
+      frame(createClientRequestAck("write", STRANGER.port, "a.txt"), STRANGER),
+      frame(createClientRequestAck("write", PEER_MASTER.port, "a.txt"), PEER_MASTER),
+      frame(createClientRequestAck("read", DATA.port, "a.txt"), DATA),
+    ];
+
+    expect(catalog.holder("a.txt")).toBeUndefined();
+    for (const outputs of ignored) {
+      expect(outputs).toMatchObject([
+        { kind: "log", level: "warn", message: "master ignored client request ack" },
+      ]);
+    }
+  });
+
+  test("U5 a read request gets no reply", () => {
+    const { frame } = joined();
+
+    const outputs = frame(createRequestFromClient("read", CLIENT.port, "a.txt"), CLIENT_SOCKET);
+
+    expect(outputs).toMatchObject([
+      { kind: "log", level: "warn", message: "master ignored read request" },
+    ]);
+  });
+
+  test("U6 a Master built without a catalog still records and places", () => {
+    const { master, frame } = setup();
+    frame(createNotify("data", DATA.port), DATA);
+    frame(createNotify("data", DATA2.port), DATA2);
+    frame(createClientRequestAck("write", DATA.port, "a.txt"), DATA);
+
+    const [sent] = master.handle({
+      kind: "frame",
+      bytes: encode(createRequestFromClient("write", CLIENT.port, "b.txt")),
+      peer: CLIENT_SOCKET,
+      now: NOW,
+    });
+
+    expect(sent).toEqual({ kind: "send", to: CLIENT, bytes: encode(createResponseNodeIp(DATA2)) });
   });
 });
 

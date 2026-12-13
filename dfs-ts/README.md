@@ -67,7 +67,7 @@ dfs-ts/
 └── test/             bun test
 ```
 
-Lands with M1.1 and later, per file: `core/` (`catalog.ts`, `storage.ts`), `driver/outbox.ts` and `client.ts`.
+Lands with M1.1 and later, per file: `core/storage.ts`, `driver/outbox.ts` and `client.ts`.
 
 ## Rules
 

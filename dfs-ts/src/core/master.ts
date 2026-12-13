@@ -1,6 +1,6 @@
 /**
  * Master processor: announces itself to DNS, records every node that notifies
- * it, and heartbeats its Data members.
+ * it, heartbeats its Data members and places client uploads on them.
  *
  * The heartbeat timer is `nextDeadline()` plus a `timeout` input, so the
  * driver's injected clock runs it. A `HeartbeatAck` only refreshes a known
@@ -10,18 +10,26 @@
  * is recorded as a master instead of being filed as Data. The IP always comes
  * from the socket peer and the port from the payload, so the ephemeral TCP port
  * never reaches membership.
+ *
+ * Only Data members receive uploads, although Rust lets the Master pick itself.
+ * A file enters the catalog on `ClientRequestAck`, not when it is placed. Read
+ * requests wait for M1.5.
  */
 
 import { encode } from "../protocol/codec.js";
 import {
   createHeartbeat,
   createNotify,
+  createResponseNodeIp,
   PacketId,
+  type ClientRequestAckPacket,
   type HeartbeatAckPacket,
   type NotifyPacket,
   type Packet,
+  type RequestFromClientPacket,
 } from "../protocol/packets.js";
 import type { NodeAddress } from "../types.js";
+import { Catalog } from "./catalog.js";
 import type { Cluster } from "./cluster.js";
 import { onFrame, type FrameInput } from "./frame.js";
 import type { Input, Output, Processor } from "./processor.js";
@@ -33,18 +41,21 @@ export const DEFAULT_HEARTBEAT_MS = 20_000;
 export interface MasterOptions {
   /** Milliseconds between heartbeats; defaults to {@link DEFAULT_HEARTBEAT_MS}. */
   readonly heartbeatMs?: number;
+  /** Where acknowledged uploads are recorded; defaults to an empty {@link Catalog}. */
+  readonly catalog?: Catalog;
 }
 
-/** The Master role: joins through DNS on start, records every `Notify` sender and heartbeats Data members. */
+/** The Master role: joins through DNS on start, tracks and heartbeats members, and places uploads. */
 export class MasterProcessor implements Processor {
   private port: number | null = null;
   private nextHeartbeatAt: number | null = null;
   private readonly heartbeatMs: number;
+  private readonly catalog: Catalog;
 
   /**
    * @param dns Where the startup `Notify` goes.
    * @param cluster Membership store the notifying nodes are recorded in.
-   * @param options Heartbeat interval.
+   * @param options Heartbeat interval and file catalog.
    */
   constructor(
     private readonly dns: NodeAddress,
@@ -52,9 +63,10 @@ export class MasterProcessor implements Processor {
     options: MasterOptions = {},
   ) {
     this.heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+    this.catalog = options.catalog ?? new Catalog();
   }
 
-  /** React to one input: notify DNS on `started`, heartbeat on `timeout`, record members and acks from frames. */
+  /** React to one input: notify DNS on `started`, heartbeat on `timeout`, serve members and clients on frames. */
   handle(input: Input): Output[] {
     switch (input.kind) {
       case "started":
@@ -100,9 +112,9 @@ export class MasterProcessor implements Processor {
     this.nextHeartbeatAt = now + this.heartbeatMs;
 
     const bytes = encode(createHeartbeat(this.port));
-    const targets = this.cluster.list().filter((member) => member.role === "data");
+    const targets = this.dataNodes();
     return [
-      ...targets.map((member) => ({ kind: "send", to: member.address, bytes }) as const),
+      ...targets.map((to) => ({ kind: "send", to, bytes }) as const),
       {
         kind: "log",
         level: "debug",
@@ -119,6 +131,10 @@ export class MasterProcessor implements Processor {
         return this.onNotify(packet, input);
       case PacketId.HeartbeatAck:
         return this.onHeartbeatAck(packet, input);
+      case PacketId.RequestFromClient:
+        return this.onRequestFromClient(packet, input);
+      case PacketId.ClientRequestAck:
+        return this.onClientRequestAck(packet, input);
       default:
         return [];
     }
@@ -177,5 +193,71 @@ export class MasterProcessor implements Processor {
         meta: { address: member.address },
       },
     ];
+  }
+
+  /**
+   * Answer a write request with the Data node that should take the file, or
+   * with `null` when there is no Data member. A read request gets no answer.
+   */
+  private onRequestFromClient(packet: RequestFromClientPacket, input: FrameInput): Output[] {
+    const client: NodeAddress = { ip: input.peer.ip, port: packet.port };
+    if (packet.action !== "write") {
+      return [
+        {
+          kind: "log",
+          level: "warn",
+          message: "master ignored read request",
+          meta: { name: packet.name, client },
+        },
+      ];
+    }
+
+    const node = this.catalog.place(packet.name, this.dataNodes());
+    return [
+      { kind: "send", to: client, bytes: encode(createResponseNodeIp(node)) },
+      {
+        kind: "log",
+        level: node === null ? "warn" : "info",
+        message: node === null ? "master has no data node for upload" : "master placed upload",
+        meta: { name: packet.name, client, node },
+      },
+    ];
+  }
+
+  /**
+   * Record the file a Data member says it stored.
+   *
+   * A read ack, or a sender that is not a Data member, is logged and ignored.
+   */
+  private onClientRequestAck(packet: ClientRequestAckPacket, input: FrameInput): Output[] {
+    const address: NodeAddress = { ip: input.peer.ip, port: packet.port };
+    if (packet.action !== "write" || this.cluster.get(address)?.role !== "data") {
+      return [
+        {
+          kind: "log",
+          level: "warn",
+          message: "master ignored client request ack",
+          meta: { action: packet.action, name: packet.name, address },
+        },
+      ];
+    }
+
+    this.catalog.record(packet.name, address);
+    return [
+      {
+        kind: "log",
+        level: "info",
+        message: "master recorded file",
+        meta: { name: packet.name, address },
+      },
+    ];
+  }
+
+  /** Addresses of the Data members, in the order they joined. */
+  private dataNodes(): NodeAddress[] {
+    return this.cluster
+      .list()
+      .filter((member) => member.role === "data")
+      .map((member) => member.address);
   }
 }
