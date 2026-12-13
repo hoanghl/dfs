@@ -2,11 +2,11 @@
 
 Home of the DFS rewrite. The directory is `dfs-ts/`; the library is **`dfs-core`**, imported by `dfs-cli` and `xbutler-fe`. It is published to GitHub Packages as `@hoanghl/dfs-core`.
 
-Status: **M1.2** (heartbeat). The wire codec, `NodeDriver` and the DNS, Master and Data processors are in: a Data node joins the cluster through DNS, keeps retrying until a Master exists, and answers the Master's heartbeats so its `lastSeen` stays fresh. `createClient` and the real TCP adapter come later.
+Status: **M1.2** (heartbeat). The wire codec, `NodeDriver` and the DNS, Master and Data processors are in: a Data node joins the cluster through DNS, keeps retrying until a Master exists, and answers the Master's heartbeats so its `lastSeen` stays fresh. `createClient` comes later; `dfs-cli` supplies the first Node TCP adapter.
 
 ## Install
 
-`dfs-cli`, in this repo, links the source with `"dfs-core": "file:../dfs-ts"`. Other apps install the published package:
+Apps, including `dfs-cli` in this repo, install the published package:
 
 1. Create a classic personal access token with only the `read:packages` scope. GitHub asks for one even to install a public package.
 2. Add `.npmrc` to the app's root. It holds no secret, so it can be committed:
