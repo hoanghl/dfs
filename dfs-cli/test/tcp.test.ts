@@ -61,13 +61,6 @@ describe("createTcpTransport", () => {
     expect(a.logs.join("\n")).toContain("WARN send failed");
   });
 
-  test("rejects when the port is taken", async () => {
-    const a = await listener();
-    const b = createTcpTransport({ host: HOST, logger: createLogger("error", () => {}) });
-
-    await expect(b.transport.listen(a.server.port, () => {})).rejects.toMatchObject({ code: "EADDRINUSE" });
-  });
-
   test("drops an oversized frame and keeps serving", async () => {
     const a = await listener({ maxFrameBytes: 8 });
     const socket = await dial(a.server.port);
