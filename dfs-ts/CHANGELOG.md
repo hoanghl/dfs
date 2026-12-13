@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `store` output and `stored` input: a processor asks `NodeDriver` to write one blob through the optional `BlobStore` without awaiting, and gets `{ id, ok, error? }` back on a later input; with no store the write fails instead of throwing.
+- `writeBlob` output and `writeBlobResult` input: a processor asks `NodeDriver` to write one blob through the optional `BlobStore` without awaiting, and gets `{ writeId, ok, error? }` back on a later input; with no store the write fails instead of throwing.
 - `CombinedProcessor`: runs several processors as one node, giving each part the same input, concatenating their outputs in part order and taking the earliest non-null deadline.
 - Codec for the five write packets: `RequestFromClient` (8), `ResponseNodeIp` (9), `ClientUpload` (10), `ClientRequestAck` (12) and `ClientUploadAck` (16), plus the shared `Action` code.
 - Strict UTF-8 helpers in `protocol/bytes.ts`, since core has no `TextEncoder`, and one `isValidFileName` rule in `protocol/filename.ts` for codec, storage and client.

@@ -4,7 +4,7 @@
  *
  * Inputs are handled one at a time, in order. Sends and writes start without
  * `await`, so one slow peer or disk never holds up the others; a rejected send
- * comes back as a `sendFailed` input and a settled write as a `stored` input.
+ * comes back as a `sendFailed` input and a settled write as a `writeBlobResult` input.
  */
 
 import type { Input, Output, Processor } from "../core/processor.js";
@@ -30,14 +30,14 @@ export class NodeDriver {
    * @param transport Where frames arrive from and sends go to.
    * @param clock Source of `now` for inputs and of the single timer.
    * @param logger Destination for `log` outputs.
-   * @param blobs Destination for `store` outputs; without it every write fails.
+   * @param blobStore Destination for `writeBlob` outputs; without it every write fails.
    */
   constructor(
     private readonly processor: Processor,
     private readonly transport: Transport,
     private readonly clock: Clock,
     private readonly logger: Logger,
-    private readonly blobs?: BlobStore,
+    private readonly blobStore?: BlobStore,
   ) {}
 
   /**
@@ -98,7 +98,7 @@ export class NodeDriver {
    *
    * A `log` goes to the logger. A `send` starts without `await`, so peers do
    * not wait on each other; a rejection comes back as a `sendFailed` input.
-   * A `store` follows the same pattern and answers with a `stored` input.
+   * A `writeBlob` follows the same pattern and answers with a `writeBlobResult` input.
    */
   private execute(output: Output): void {
     switch (output.kind) {
@@ -110,24 +110,24 @@ export class NodeDriver {
           this.feed({ kind: "sendFailed", to: output.to, now: this.clock.now() });
         });
         return;
-      case "store":
-        this.store(output);
+      case "writeBlob":
+        this.writeBlob(output);
         return;
     }
   }
 
   /**
-   * Start one blob write without `await`; its result returns as `stored`.
+   * Start one blob write without `await`; its result returns as `writeBlobResult`.
    *
    * With no `BlobStore`, a failure is fed on a later tick, so a processor sees
    * the same input whether the adapter is missing or the write itself fails.
    */
-  private store(output: Extract<Output, { kind: "store" }>): void {
-    if (this.blobs === undefined) {
+  private writeBlob(output: Extract<Output, { kind: "writeBlob" }>): void {
+    if (this.blobStore === undefined) {
       void Promise.resolve().then(() => {
         this.feed({
-          kind: "stored",
-          id: output.id,
+          kind: "writeBlobResult",
+          writeId: output.writeId,
           ok: false,
           error: "no blob store",
           now: this.clock.now(),
@@ -135,14 +135,14 @@ export class NodeDriver {
       });
       return;
     }
-    void this.blobs.write(output.name, output.data).then(
+    void this.blobStore.write(output.name, output.data).then(
       () => {
-        this.feed({ kind: "stored", id: output.id, ok: true, now: this.clock.now() });
+        this.feed({ kind: "writeBlobResult", writeId: output.writeId, ok: true, now: this.clock.now() });
       },
       (error: unknown) => {
         this.feed({
-          kind: "stored",
-          id: output.id,
+          kind: "writeBlobResult",
+          writeId: output.writeId,
           ok: false,
           error: error instanceof Error ? error.message : String(error),
           now: this.clock.now(),
