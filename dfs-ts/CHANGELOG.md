@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `MasterProcessor` answers a write `RequestFromClient` with `ResponseNodeIp` and records the file on `ClientRequestAck` from a Data member; read requests are logged and ignored until M1.5.
+- `Catalog`: one holder per file name; placement keeps the current holder, else picks the Data member with the fewest files. Pass one as `MasterOptions.catalog` to inspect it. Unlike Rust, the Master never picks itself.
 - `writeBlob` output and `writeBlobResult` input: a processor asks `NodeDriver` to write one blob through the optional `BlobStore` without awaiting, and gets `{ writeId, ok, error? }` back on a later input; with no store the write fails instead of throwing.
 - `CombinedProcessor`: runs several processors as one node, giving each part the same input, concatenating their outputs in part order and taking the earliest non-null deadline.
 - Codec for the five write packets: `RequestFromClient` (8), `ResponseNodeIp` (9), `ClientUpload` (10), `ClientRequestAck` (12) and `ClientUploadAck` (16), plus the shared `Action` code.
