@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 2026-12-13
 
 - `DataProcessor` takes a `DataOptions` object with the IP it advertises (`ip`, required) and `retryMs`; it answers each `Heartbeat` with `HeartbeatAck(ip:port)` to the Master learned from `AskIpAck`, not to the frame peer. A heartbeat before joining is logged at `warn` and dropped, where Rust panics.
 - End-to-end heartbeat test on the memory network: DNS, Master and Data join, and one Master interval refreshes the Data member's `lastSeen`; README status is M1.2.
