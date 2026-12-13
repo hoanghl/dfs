@@ -1,20 +1,21 @@
 /**
  * The one place that runs a {@link Processor}: it owns the listener, the
- * timer and the sends, and turns each of them into an input.
+ * timer, the sends and the blob writes, and turns each of them into an input.
  *
- * Inputs are handled one at a time, in order. Sends start without `await`, so
- * one slow peer never holds up the others; a rejected send comes back as a
- * `sendFailed` input.
+ * Inputs are handled one at a time, in order. Sends and writes start without
+ * `await`, so one slow peer or disk never holds up the others; a rejected send
+ * comes back as a `sendFailed` input and a settled write as a `writeBlobResult` input.
  */
 
 import type { Input, Output, Processor } from "../core/processor.js";
-import type { Clock, Logger, Server, Timer, Transport } from "./platform.js";
+import type { BlobStore, Clock, Logger, Server, Timer, Transport } from "./platform.js";
 
 /**
  * Runs one {@link Processor} on a transport and a clock.
  *
- * It is the only code that touches I/O: frames, timer expiry and failed sends
- * become inputs, and the processor's outputs become log lines and sends.
+ * It is the only code that touches I/O: frames, timer expiry, failed sends and
+ * settled writes become inputs, and the processor's outputs become log lines,
+ * sends and blob writes.
  */
 export class NodeDriver {
   /** Frames that arrived while `listen` was still resolving; fed after `started`. */
@@ -29,12 +30,14 @@ export class NodeDriver {
    * @param transport Where frames arrive from and sends go to.
    * @param clock Source of `now` for inputs and of the single timer.
    * @param logger Destination for `log` outputs.
+   * @param blobStore Destination for `writeBlob` outputs; without it every write fails.
    */
   constructor(
     private readonly processor: Processor,
     private readonly transport: Transport,
     private readonly clock: Clock,
     private readonly logger: Logger,
+    private readonly blobStore?: BlobStore,
   ) {}
 
   /**
@@ -95,15 +98,57 @@ export class NodeDriver {
    *
    * A `log` goes to the logger. A `send` starts without `await`, so peers do
    * not wait on each other; a rejection comes back as a `sendFailed` input.
+   * A `writeBlob` follows the same pattern and answers with a `writeBlobResult` input.
    */
   private execute(output: Output): void {
-    if (output.kind === "log") {
-      this.logger[output.level](output.message, output.meta);
+    switch (output.kind) {
+      case "log":
+        this.logger[output.level](output.message, output.meta);
+        return;
+      case "send":
+        void this.transport.send(output.to, output.bytes).catch(() => {
+          this.feed({ kind: "sendFailed", to: output.to, now: this.clock.now() });
+        });
+        return;
+      case "writeBlob":
+        this.writeBlob(output);
+        return;
+    }
+  }
+
+  /**
+   * Start one blob write without `await`; its result returns as `writeBlobResult`.
+   *
+   * With no `BlobStore`, a failure is fed on a later tick, so a processor sees
+   * the same input whether the adapter is missing or the write itself fails.
+   */
+  private writeBlob(output: Extract<Output, { kind: "writeBlob" }>): void {
+    if (this.blobStore === undefined) {
+      void Promise.resolve().then(() => {
+        this.feed({
+          kind: "writeBlobResult",
+          writeId: output.writeId,
+          ok: false,
+          error: "no blob store",
+          now: this.clock.now(),
+        });
+      });
       return;
     }
-    void this.transport.send(output.to, output.bytes).catch(() => {
-      this.feed({ kind: "sendFailed", to: output.to, now: this.clock.now() });
-    });
+    void this.blobStore.write(output.name, output.data).then(
+      () => {
+        this.feed({ kind: "writeBlobResult", writeId: output.writeId, ok: true, now: this.clock.now() });
+      },
+      (error: unknown) => {
+        this.feed({
+          kind: "writeBlobResult",
+          writeId: output.writeId,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+          now: this.clock.now(),
+        });
+      },
+    );
   }
 
   /**

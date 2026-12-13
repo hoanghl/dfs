@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { Input, Output, Processor } from "../src/core/processor.ts";
 import { NodeDriver } from "../src/driver/driver.ts";
-import type { Transport } from "../src/driver/platform.ts";
+import type { BlobStore, Transport } from "../src/driver/platform.ts";
 import type { NodeAddress } from "../src/types.ts";
 import {
   createManualClock,
@@ -48,18 +48,48 @@ class ScriptedProcessor implements Processor {
 /** A `send` output carrying a fixed payload to `to`. */
 const send = (to: NodeAddress): Output => ({ kind: "send", to, bytes: BYTES });
 
+const WRITE_ID = 7;
+const BLOB_NAME = "notes.txt";
+const BLOB = new Uint8Array([9, 8, 7]);
+
+/** A `writeBlob` output for {@link WRITE_ID}, {@link BLOB_NAME} and {@link BLOB}. */
+const writeBlob = (): Output => ({ kind: "writeBlob", writeId: WRITE_ID, name: BLOB_NAME, data: BLOB });
+
+/** A `BlobStore` that records each write and settles it with `write`. */
+function recordingBlobStore(write: BlobStore["write"] = () => Promise.resolve()) {
+  const writes: { name: string; data: Uint8Array }[] = [];
+  const blobStore: BlobStore = {
+    async write(name, data) {
+      writes.push({ name, data });
+      await write(name, data);
+    },
+    async read() {
+      throw new Error("unused");
+    },
+    async has() {
+      return false;
+    },
+  };
+  return { blobStore, writes };
+}
+
 /**
  * Build a driver on the memory platform.
  *
  * @param processor The processor under test.
  * @param wrap Optionally wrap the memory transport to inject behaviour.
+ * @param blobStore Optional blob store; without it every `writeBlob` fails.
  */
-function setup(processor: Processor, wrap: (inner: Transport) => Transport = (inner) => inner) {
+function setup(
+  processor: Processor,
+  wrap: (inner: Transport) => Transport = (inner) => inner,
+  blobStore?: BlobStore,
+) {
   const network = createMemoryNetwork();
   const inner = network.createTransport(NODE_IP);
   const clock: ManualClock = createManualClock();
   const logger = createRecordingLogger();
-  const driver = new NodeDriver(processor, wrap(inner), clock, logger);
+  const driver = new NodeDriver(processor, wrap(inner), clock, logger, blobStore);
   return { network, clock, logger, driver };
 }
 
@@ -116,6 +146,76 @@ describe("NodeDriver", () => {
 
     expect(processor.inputs.slice(1)).toEqual([{ kind: "sendFailed", to: OTHER, now: clock.now() }]);
     await driver.stop();
+  });
+
+  test("calls BlobStore.write with the same name and bytes as a writeBlob output", async () => {
+    const processor = new ScriptedProcessor((input) => (input.kind === "started" ? [writeBlob()] : []));
+    const { blobStore, writes } = recordingBlobStore();
+    const { driver } = setup(processor, undefined, blobStore);
+
+    await driver.start(0);
+    await settle();
+
+    expect(writes).toEqual([{ name: BLOB_NAME, data: BLOB }]);
+    await driver.stop();
+  });
+
+  test("feeds writeBlobResult with ok when a write resolves", async () => {
+    const processor = new ScriptedProcessor((input) => (input.kind === "started" ? [writeBlob()] : []));
+    const { blobStore } = recordingBlobStore();
+    const { clock, driver } = setup(processor, undefined, blobStore);
+
+    await driver.start(0);
+    await settle();
+
+    expect(processor.inputs.slice(1)).toEqual([
+      { kind: "writeBlobResult", writeId: WRITE_ID, ok: true, now: clock.now() },
+    ]);
+    await driver.stop();
+  });
+
+  test("feeds writeBlobResult with the error text when a write rejects", async () => {
+    const processor = new ScriptedProcessor((input) => (input.kind === "started" ? [writeBlob()] : []));
+    const { blobStore } = recordingBlobStore(() => Promise.reject(new Error("disk full")));
+    const { clock, driver } = setup(processor, undefined, blobStore);
+
+    await driver.start(0);
+    await settle();
+
+    expect(processor.inputs.slice(1)).toEqual([
+      { kind: "writeBlobResult", writeId: WRITE_ID, ok: false, error: "disk full", now: clock.now() },
+    ]);
+    await driver.stop();
+  });
+
+  test("feeds a failed writeBlobResult, never a throw, when no BlobStore is configured", async () => {
+    const processor = new ScriptedProcessor((input) => (input.kind === "started" ? [writeBlob()] : []));
+    const { clock, driver } = setup(processor);
+
+    await driver.start(0);
+    await settle();
+
+    expect(processor.inputs.slice(1)).toEqual([
+      { kind: "writeBlobResult", writeId: WRITE_ID, ok: false, error: "no blob store", now: clock.now() },
+    ]);
+    await driver.stop();
+  });
+
+  test("drops a writeBlobResult that settles after stop", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const processor = new ScriptedProcessor((input) => (input.kind === "started" ? [writeBlob()] : []));
+    const { blobStore } = recordingBlobStore(() => pending);
+    const { driver } = setup(processor, undefined, blobStore);
+
+    await driver.start(0);
+    await driver.stop();
+    finish();
+    await settle();
+
+    expect(processor.kinds).toEqual(["started"]);
   });
 
   test("re-arms one timer from nextDeadline and feeds timeout when it passes", async () => {
