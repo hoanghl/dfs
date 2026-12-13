@@ -16,11 +16,15 @@ export type Input =
   /** The deadline from {@link Processor.nextDeadline} has passed. */
   | { readonly kind: "timeout"; readonly now: number }
   /** A `send` output was rejected by the transport. */
-  | { readonly kind: "sendFailed"; readonly to: NodeAddress; readonly now: number };
+  | { readonly kind: "sendFailed"; readonly to: NodeAddress; readonly now: number }
+  /** The result of a `store` output, matched to it by `id`. */
+  | { readonly kind: "stored"; readonly id: number; readonly ok: boolean; readonly error?: string; readonly now: number };
 
 /** Something the processor asks the driver to do. */
 export type Output =
   | { readonly kind: "send"; readonly to: NodeAddress; readonly bytes: Uint8Array }
+  /** Write one blob through the driver's `BlobStore`. */
+  | { readonly kind: "store"; readonly id: number; readonly name: string; readonly data: Uint8Array }
   | {
       readonly kind: "log";
       readonly level: "debug" | "info" | "warn" | "error";
