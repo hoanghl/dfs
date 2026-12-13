@@ -1,43 +1,67 @@
 /**
- * Data processor: finds the Master through DNS and notifies it.
+ * Data processor: finds the Master through DNS, notifies it, then answers its
+ * heartbeats.
  *
  * Unlike the Rust Data node, which gives up for good when DNS has no Master,
  * an empty `AskIpAck` here schedules another `AskIp`, so a Data node started
- * before the Master keeps asking until one exists. Pure and synchronous: the
- * retry is a deadline the driver turns into a `timeout` input.
+ * before the Master keeps asking until one exists. A `Heartbeat` is answered
+ * to the Master learned from `AskIpAck`, never to the frame's peer, whose port
+ * is ephemeral. Pure and synchronous: the retry is a deadline the driver turns
+ * into a `timeout` input.
  */
 
+import { ipv4ToBytes } from "../protocol/bytes.js";
 import { encode } from "../protocol/codec.js";
 import {
   createAskIp,
+  createHeartbeatAck,
   createNotify,
   PacketId,
   type AskIpAckPacket,
   type Packet,
 } from "../protocol/packets.js";
 import type { NodeAddress } from "../types.js";
-import { onFrame } from "./frame.js";
+import { onFrame, type FrameInput } from "./frame.js";
 import type { Input, Output, Processor } from "./processor.js";
 
 /** Pause between two `AskIp` attempts while DNS has no Master, in milliseconds. */
 export const DEFAULT_RETRY_MS = 1_000;
 
-/** The Data role: asks DNS for the Master on start, retries until there is one, then notifies it. */
+/** Tunables of {@link DataProcessor}. */
+export interface DataOptions {
+  /**
+   * IPv4 this node is reachable at, as the Master sees it on the socket; it
+   * goes into `HeartbeatAck`. A Rust Master keys members by this IP, so
+   * `0.0.0.0` would create a ghost member.
+   */
+  readonly ip: string;
+  /** Pause before asking again after an empty `AskIpAck`; defaults to {@link DEFAULT_RETRY_MS}. */
+  readonly retryMs?: number;
+}
+
+/** The Data role: asks DNS for the Master on start, retries until there is one, notifies it and answers heartbeats. */
 export class DataProcessor implements Processor {
   private port: number | null = null;
   private master: NodeAddress | null = null;
   private retryAt: number | null = null;
+  private readonly ip: string;
+  private readonly retryMs: number;
 
   /**
    * @param dns Where `AskIp` goes.
-   * @param retryMs Pause before asking again after an empty `AskIpAck`.
+   * @param options Advertised IP and retry pause.
+   * @throws RangeError when `options.ip` is not a dotted-quad IPv4: a caller bug, caught before any heartbeat needs it.
    */
   constructor(
     private readonly dns: NodeAddress,
-    private readonly retryMs: number = DEFAULT_RETRY_MS,
-  ) {}
+    options: DataOptions,
+  ) {
+    ipv4ToBytes(options.ip);
+    this.ip = options.ip;
+    this.retryMs = options.retryMs ?? DEFAULT_RETRY_MS;
+  }
 
-  /** React to one input: ask DNS on `started` and on a due `timeout`, join on an `AskIpAck`. */
+  /** React to one input: ask DNS on `started` and on a due `timeout`, join on an `AskIpAck`, answer on a `Heartbeat`. */
   handle(input: Input): Output[] {
     switch (input.kind) {
       case "started":
@@ -46,7 +70,7 @@ export class DataProcessor implements Processor {
       case "timeout":
         return this.onTimeout(input.now);
       case "frame":
-        return onFrame(input, (packet) => this.onPacket(packet, input.now));
+        return onFrame(input, (packet) => this.onPacket(packet, input));
       default:
         return [];
     }
@@ -74,10 +98,12 @@ export class DataProcessor implements Processor {
   }
 
   /** Route one decoded packet; packets the Data node does not own are ignored. */
-  private onPacket(packet: Packet, now: number): Output[] {
+  private onPacket(packet: Packet, input: FrameInput): Output[] {
     switch (packet.id) {
       case PacketId.AskIpAck:
-        return this.onAskIpAck(packet, now);
+        return this.onAskIpAck(packet, input.now);
+      case PacketId.Heartbeat:
+        return this.onHeartbeat(input);
       default:
         return [];
     }
@@ -105,6 +131,39 @@ export class DataProcessor implements Processor {
     return [
       { kind: "send", to: this.master, bytes: encode(createNotify("data", this.port)) },
       { kind: "log", level: "info", message: "data notified master", meta: { master: this.master } },
+    ];
+  }
+
+  /**
+   * Answer `Heartbeat` to the Master learned from `AskIpAck`, never to the frame peer.
+   *
+   * The peer port is ephemeral, so a reply there reaches nothing; the known
+   * Master already listens on the port in `AskIpAck`. Before joining there is
+   * no address to answer: log and drop, where Rust panics.
+   */
+  private onHeartbeat(input: FrameInput): Output[] {
+    if (this.master === null || this.port === null) {
+      return [
+        {
+          kind: "log",
+          level: "warn",
+          message: "data ignored heartbeat before joining",
+          meta: { peer: input.peer },
+        },
+      ];
+    }
+    return [
+      {
+        kind: "send",
+        to: this.master,
+        bytes: encode(createHeartbeatAck({ ip: this.ip, port: this.port })),
+      },
+      {
+        kind: "log",
+        level: "debug",
+        message: "data answered heartbeat",
+        meta: { master: this.master },
+      },
     ];
   }
 }
