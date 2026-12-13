@@ -15,14 +15,15 @@ On one host, in three terminals (from source, write `bun run dev --` in place of
 ```bash
 dfs serve --role dns
 dfs serve --role master --dns 127.0.0.1:7889
-dfs serve --role data   --dns 127.0.0.1:7889 --port 7890   # 7888 is the Master's
+dfs serve --role data   --dns 127.0.0.1:7889 --ip 127.0.0.1 --port 7890   # 7888 is the Master's
 ```
 
 - **Start DNS first.** A Master or Data node that cannot reach DNS logs `send failed` and does not try again; restart it. A Data node started before the Master does keep asking.
 - **A failed send is not retried.** Data logs `data notified master` before the send settles, so a reachable DNS that names an unreachable Master leaves `send failed` beside that success line until you restart the Data node.
-- **Across machines**, give `--dns` the DNS host's LAN IP, even to a Master on that host: DNS records the Master's address from the connection, and `127.0.0.1` is useless to other machines. `--host` only chooses what to bind; the IP peers see comes from the connection.
+- **Across machines**, give `--dns` the DNS host's LAN IP, even to a Master on that host: DNS records the Master's address from the connection, and `127.0.0.1` is useless to other machines.
+- **`--ip` is where peers reach a Data node.** Data puts it in `HeartbeatAck`, so pass the LAN IP, not `0.0.0.0`; `--host` only chooses what to bind.
 - **`--dns` must be a unicast address.** `0.0.0.0`, broadcast and multicast are rejected because a send to them never leaves the host.
-- A Data node does not answer the Master's heartbeats yet (TOM-41).
+- Data answers the Master's heartbeats; marking a silent node down waits for M2.2.
 
 Stdout carries the startup line; logs go to stderr.
 

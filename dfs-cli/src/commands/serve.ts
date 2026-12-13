@@ -13,7 +13,7 @@ import {
   type Processor,
 } from "dfs-core";
 
-import { parseAddress, parseInteger } from "../platform/address.ts";
+import { parseAddress, parseInteger, parseIpv4 } from "../platform/address.ts";
 import { LOG_LEVELS, type LogLevel } from "../platform/logger.ts";
 import { nodePlatform, type Platform } from "../platform/node.ts";
 import type { Command } from "./command.ts";
@@ -36,7 +36,7 @@ export type ServeOptions = CommonOptions &
   (
     | { readonly role: "dns" }
     | { readonly role: "master"; readonly dns: NodeAddress; readonly heartbeatMs: number }
-    | { readonly role: "data"; readonly dns: NodeAddress; readonly retryMs: number }
+    | { readonly role: "data"; readonly dns: NodeAddress; readonly ip: string; readonly retryMs: number }
   );
 
 export type ParsedServeArgs =
@@ -53,6 +53,7 @@ Options:
   --dns <ip:port>       DNS node; required for master and data, rejected for dns
   --port <n>            listen port; default ${DNS_PORT} for dns, ${NODE_PORT} otherwise; 0 picks a free one
   --host <ipv4>         bind address; default ${DEFAULT_HOST}
+  --ip <ipv4>           data only: the address other nodes use to reach it; required
   --retry-ms <n>        data only: pause before asking DNS again while it knows no master; default ${DEFAULT_RETRY_MS}
   --heartbeat-ms <n>    master only: pause between heartbeats; default ${DEFAULT_HEARTBEAT_MS}
   --log-level <level>   debug | info | warn | error; default info
@@ -68,6 +69,7 @@ function readFlags(args: readonly string[]) {
       dns: { type: "string" },
       port: { type: "string" },
       host: { type: "string" },
+      ip: { type: "string" },
       "retry-ms": { type: "string" },
       "heartbeat-ms": { type: "string" },
       "log-level": { type: "string" },
@@ -109,6 +111,7 @@ export function parseServeArgs(args: readonly string[]): ParsedServeArgs {
   if (flags["heartbeat-ms"] !== undefined && role !== "master") {
     return fail("--heartbeat-ms applies to --role master only");
   }
+  if (flags.ip !== undefined && role !== "data") return fail("--ip applies to --role data only");
 
   const common: CommonOptions = { host, port, logLevel };
 
@@ -127,11 +130,13 @@ export function parseServeArgs(args: readonly string[]): ParsedServeArgs {
   const delay = delayText === undefined ? defaultDelay : parseInteger(delayText, 1, MAX_DELAY_MS);
   if (delay === null) return fail(`--${delayFlag} must be 1 to ${MAX_DELAY_MS}, got '${delayText}'`);
 
-  return {
-    kind: "options",
-    options:
-      role === "data" ? { ...common, role, dns, retryMs: delay } : { ...common, role, dns, heartbeatMs: delay },
-  };
+  if (role === "data") {
+    if (flags.ip === undefined) return fail("--ip <ipv4> is required with --role data");
+    const ip = parseIpv4(flags.ip);
+    if (ip === null) return fail(`--ip must be an IPv4 address a peer can reach, got '${flags.ip}'`);
+    return { kind: "options", options: { ...common, role, dns, ip, retryMs: delay } };
+  }
+  return { kind: "options", options: { ...common, role, dns, heartbeatMs: delay } };
 }
 
 function buildProcessor(options: ServeOptions): Processor {
@@ -141,7 +146,7 @@ function buildProcessor(options: ServeOptions): Processor {
     case "master":
       return new MasterProcessor(options.dns, new Cluster(), { heartbeatMs: options.heartbeatMs });
     case "data":
-      return new DataProcessor(options.dns, options.retryMs);
+      return new DataProcessor(options.dns, { ip: options.ip, retryMs: options.retryMs });
   }
 }
 

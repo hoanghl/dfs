@@ -19,6 +19,6 @@
     "typescript": "^5.9.2"
   },
   "dependencies": {
-    "dfs-core": "npm:@hoanghl/dfs-core@0.1.0"
+    "dfs-core": "npm:@hoanghl/dfs-core@0.1.1"
   }
 }

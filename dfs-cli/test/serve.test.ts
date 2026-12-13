@@ -44,13 +44,15 @@ describe("dfs serve", () => {
   test("Data started first joins the Master, gets heartbeats and every role stops cleanly", async () => {
     const dns = start("--role", "dns", "--port", "0");
     const at = `127.0.0.1:${await dns.port()}`;
-    const data = start("--role", "data", "--dns", at, "--port", "0", "--retry-ms", "20");
+    const data = start("--role", "data", "--dns", at, "--ip", "127.0.0.1", "--port", "0", "--retry-ms", "20");
     const dataPort = await data.port();
     await waitFor(() => data.logged("will retry"));
     const master = start("--role", "master", "--dns", at, "--port", "0", "--heartbeat-ms", "20");
 
     await waitFor(() => master.logged('"role":"data"'));
     await waitFor(() => master.logged('master sent heartbeats {"count":1}'));
+    await waitFor(() => data.logged("data answered heartbeat"));
+    await waitFor(() => master.logged("master refreshed member"));
 
     expect(master.logged(`master recorded member {"address":{"ip":"127.0.0.1","port":${dataPort}},"role":"data"}`)).toBe(true);
     expect(await Promise.all([dns.stop(), master.stop(), data.stop()])).toEqual([0, 0, 0]);

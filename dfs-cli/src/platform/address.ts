@@ -15,6 +15,11 @@ function isReachable(ip: string): boolean {
   return first > 0 && first < 224;
 }
 
+/** A dotted-quad IPv4 a peer can dial, or `null`; the form a node may advertise to others. */
+export function parseIpv4(text: string): string | null {
+  return isIPv4(text) && isReachable(text) ? text : null;
+}
+
 /** Parse `ip:port` with a dotted-quad IPv4 a peer can reach and a port a node can be reached on, or `null`. */
 export function parseAddress(text: string): NodeAddress | null {
   const parts = text.split(":");
