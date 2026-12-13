@@ -27,7 +27,7 @@ function setup() {
     dataClock,
     dns: node(new DnsProcessor(dnsCluster), DNS),
     master: node(new MasterProcessor(DNS, masterCluster), MASTER),
-    data: node(new DataProcessor(DNS), DATA, dataClock),
+    data: node(new DataProcessor(DNS, { ip: DATA.ip }), DATA, dataClock),
   };
 }
 

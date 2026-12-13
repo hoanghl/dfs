@@ -2,7 +2,7 @@
 
 Home of the DFS rewrite. The directory is `dfs-ts/`; the library is **`dfs-core`**, imported by `dfs-cli` and `xbutler-fe`. It is published to GitHub Packages as `@hoanghl/dfs-core`.
 
-Status: **M1.1** (initialization) and the Master side of **M1.2** (heartbeat). The wire codec, `NodeDriver` and the DNS, Master and Data processors are in: a Data node joins the cluster through DNS, keeps retrying until a Master exists, and the Master then heartbeats it. The Data node does not answer heartbeats yet. `createClient` comes later; `dfs-cli` supplies the first Node TCP adapter.
+Status: **M1.2** (heartbeat). The wire codec, `NodeDriver` and the DNS, Master and Data processors are in: a Data node joins the cluster through DNS, keeps retrying until a Master exists, and answers the Master's heartbeats so its `lastSeen` stays fresh. `createClient` comes later; `dfs-cli` supplies the first Node TCP adapter.
 
 ## Install
 
