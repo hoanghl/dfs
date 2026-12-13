@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `StorageProcessor`: writes a `ClientUpload` through `writeBlob`, then sends `ClientUploadAck` to the client and `ClientRequestAck(write)` to the Master; a failed write is logged and nobody is acked. Run it on a Data node with `CombinedProcessor`, passing `() => data.masterAddress`.
+- `DataProcessor.masterAddress`: the Master learned from `AskIpAck`, or `null` before joining.
 - `MasterProcessor` answers a write `RequestFromClient` with `ResponseNodeIp` and records the file on `ClientRequestAck` from a Data member; read requests are logged and ignored until M1.5.
 - `Catalog`: one holder per file name; placement keeps the current holder, else picks the Data member with the fewest files. Pass one as `MasterOptions.catalog` to inspect it. Unlike Rust, the Master never picks itself.
 - `writeBlob` output and `writeBlobResult` input: a processor asks `NodeDriver` to write one blob through the optional `BlobStore` without awaiting, and gets `{ writeId, ok, error? }` back on a later input; with no store the write fails instead of throwing.

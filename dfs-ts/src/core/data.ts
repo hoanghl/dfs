@@ -61,6 +61,11 @@ export class DataProcessor implements Processor {
     this.retryMs = options.retryMs ?? DEFAULT_RETRY_MS;
   }
 
+  /** The Master learned from `AskIpAck`, or `null` before joining. */
+  get masterAddress(): NodeAddress | null {
+    return this.master;
+  }
+
   /** React to one input: ask DNS on `started` and on a due `timeout`, join on an `AskIpAck`, answer on a `Heartbeat`. */
   handle(input: Input): Output[] {
     switch (input.kind) {
