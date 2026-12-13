@@ -61,6 +61,54 @@ describe("createTcpTransport", () => {
     expect(a.logs.join("\n")).toContain("WARN send failed");
   });
 
+  test("ignores a connection that sends nothing", async () => {
+    const a = await listener();
+    const socket = await dial(a.server.port);
+    const gone = closed(socket);
+    socket.end();
+    await gone;
+
+    expect(a.frames).toEqual([]);
+  });
+
+  test("drops a connection when the shared byte budget is full", async () => {
+    const a = await listener({ maxFrameBytes: 16, maxBufferedBytes: 20 });
+    const first = await dial(a.server.port);
+    const firstGone = closed(first);
+    const second = await dial(a.server.port);
+    const secondGone = closed(second);
+
+    first.write(new Uint8Array(12));
+    second.write(new Uint8Array(12));
+    await waitFor(() => a.logs.join("\n").includes("buffers full"));
+
+    expect(a.frames).toEqual([]);
+    first.destroy();
+    second.destroy();
+    await Promise.all([firstGone, secondGone]);
+
+    // The shared budget is free again, so a fresh frame still goes through.
+    await a.transport.send(a.address, new Uint8Array(4));
+    await waitFor(() => a.frames.some((frame) => frame.bytes.length === 4));
+  });
+
+  test("refuses connections beyond the limit and keeps serving", async () => {
+    const a = await listener({ maxConnections: 1 });
+    const first = await dial(a.server.port);
+    // Let the server's connection callback count `first` before dialling again.
+    await Bun.sleep(25);
+
+    const second = net.createConnection({ host: HOST, port: a.server.port });
+    const refused = new Promise<void>((resolve) => second.once("close", () => resolve()));
+    second.on("error", () => {});
+    second.resume();
+    await refused;
+
+    expect(a.logs.join("\n")).toContain("too many connections");
+    first.end(new Uint8Array([1]));
+    await waitFor(() => a.frames.length === 1);
+  });
+
   test("drops an oversized frame and keeps serving", async () => {
     const a = await listener({ maxFrameBytes: 8 });
     const socket = await dial(a.server.port);

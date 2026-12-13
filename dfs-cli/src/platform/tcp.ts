@@ -11,6 +11,10 @@ import type { Logger, NodeAddress, Transport } from "dfs-core";
 
 /** Most bytes buffered for one inbound frame. */
 export const DEFAULT_MAX_FRAME_BYTES = 64 * 1024 * 1024;
+/** Most bytes buffered across every inbound connection at once. */
+export const DEFAULT_MAX_BUFFERED_BYTES = 256 * 1024 * 1024;
+/** Most inbound connections open at once. */
+export const DEFAULT_MAX_CONNECTIONS = 256;
 /** Silence after which a connection, in either direction, is dropped. */
 export const DEFAULT_SOCKET_TIMEOUT_MS = 5_000;
 
@@ -19,6 +23,8 @@ export interface TcpOptions {
   readonly host: string;
   readonly logger: Logger;
   readonly maxFrameBytes?: number;
+  readonly maxBufferedBytes?: number;
+  readonly maxConnections?: number;
   readonly socketTimeoutMs?: number;
 }
 
@@ -46,8 +52,12 @@ function concat(chunks: readonly Uint8Array[], size: number): Uint8Array {
 export function createTcpTransport(options: TcpOptions): TcpTransport {
   const { host, logger } = options;
   const maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
+  const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
+  const maxConnections = options.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
   const socketTimeoutMs = options.socketTimeoutMs ?? DEFAULT_SOCKET_TIMEOUT_MS;
   let boundPort: number | null = null;
+  /** Bytes held by every open connection together. */
+  let buffered = 0;
 
   const transport: Transport = {
     listen(port, onFrame) {
@@ -57,10 +67,23 @@ export function createTcpTransport(options: TcpOptions): TcpTransport {
 
         const server = net.createServer((socket) => {
           const peer = peerOf(socket);
+          if (open.size >= maxConnections) {
+            logger.warn("dropped connection", { peer, reason: "too many connections" });
+            socket.destroy();
+            return;
+          }
+
           const chunks: Uint8Array[] = [];
-          let size = 0;
+          let held = 0;
+
+          /** Give this connection's bytes back to the shared budget. */
+          const release = () => {
+            buffered -= held;
+            held = 0;
+          };
 
           const drop = (reason: string) => {
+            release();
             logger.warn("dropped connection", { peer, reason });
             socket.destroy();
           };
@@ -69,17 +92,28 @@ export function createTcpTransport(options: TcpOptions): TcpTransport {
           socket.setTimeout(socketTimeoutMs, () => drop("timed out"));
           // No encoding is set, so chunks are bytes, never strings.
           socket.on("data", (chunk: Buffer) => {
-            if (socket.destroyed) return;
-            size += chunk.length;
-            if (size > maxFrameBytes) drop("frame too large");
-            else chunks.push(chunk);
+            if (socket.destroyed || chunk.length === 0) return;
+            if (held + chunk.length > maxFrameBytes) drop("frame too large");
+            else if (buffered + chunk.length > maxBufferedBytes) drop("buffers full");
+            else {
+              held += chunk.length;
+              buffered += chunk.length;
+              chunks.push(chunk);
+            }
           });
           socket.on("end", () => {
-            if (!socket.destroyed) onFrame(concat(chunks, size), peer);
+            // A peer that connects and closes without sending is a probe, not a frame.
+            if (socket.destroyed || held === 0) return;
+            const frame = concat(chunks, held);
+            release();
+            onFrame(frame, peer);
           });
           // A bad peer must not crash the node.
           socket.on("error", (error) => logger.debug("connection error", { peer, error: error.message }));
-          socket.on("close", () => open.delete(socket));
+          socket.on("close", () => {
+            release();
+            open.delete(socket);
+          });
         });
 
         server.once("error", reject);

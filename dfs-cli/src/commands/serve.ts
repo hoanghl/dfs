@@ -53,7 +53,7 @@ Options:
   --dns <ip:port>       DNS node; required for master and data, rejected for dns
   --port <n>            listen port; default ${DNS_PORT} for dns, ${NODE_PORT} otherwise; 0 picks a free one
   --host <ipv4>         bind address; default ${DEFAULT_HOST}
-  --retry-ms <n>        data only: pause between attempts to find the master; default ${DEFAULT_RETRY_MS}
+  --retry-ms <n>        data only: pause before asking DNS again while it knows no master; default ${DEFAULT_RETRY_MS}
   --heartbeat-ms <n>    master only: pause between heartbeats; default ${DEFAULT_HEARTBEAT_MS}
   --log-level <level>   debug | info | warn | error; default info
   -h, --help            show this help`;
@@ -119,7 +119,7 @@ export function parseServeArgs(args: readonly string[]): ParsedServeArgs {
 
   if (flags.dns === undefined) return fail(`--dns <ip:port> is required with --role ${role}`);
   const dns = parseAddress(flags.dns);
-  if (dns === null) return fail(`--dns must be ip:port, got '${flags.dns}'`);
+  if (dns === null) return fail(`--dns must be ip:port a node can be reached on, got '${flags.dns}'`);
 
   const delayFlag = role === "data" ? "retry-ms" : "heartbeat-ms";
   const delayText = flags[delayFlag];
