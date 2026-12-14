@@ -2,7 +2,7 @@
 
 Home of the DFS rewrite. The directory is `dfs-ts/`; the library is **`dfs-core`**, imported by `dfs-cli` and `xbutler-fe`. It is published to GitHub Packages as `@hoanghl/dfs-core`.
 
-Status: **M1.2** (heartbeat). The wire codec, `NodeDriver` and the DNS, Master and Data processors are in: a Data node joins the cluster through DNS, keeps retrying until a Master exists, and answers the Master's heartbeats so its `lastSeen` stays fresh. `createClient` comes later; `dfs-cli` supplies the first Node TCP adapter.
+Status: **M1.3** (write). The wire codec, `NodeDriver`, the DNS, Master, Data and storage processors and `createClient` are in: a Data node joins the cluster through DNS and answers the Master's heartbeats, and `client.put` stores a file on the Data node the Master picks. Reads come later; `dfs-cli` supplies the first Node TCP adapter.
 
 ## Install
 
@@ -23,6 +23,19 @@ Apps, including `dfs-cli` in this repo, install the published package:
    ```
 
 4. Export `GITHUB_PACKAGES_TOKEN` and run `bun install`. Cloud builds (EAS, CI) need it as a secret of the same name.
+
+## Write a file
+
+`transport`, `clock` and `logger` are your adapters for the interfaces in `driver/platform.ts`.
+
+```ts
+import { createClient } from "dfs-core";
+
+const client = createClient({ dns: { ip: "192.168.0.2", port: 7889 }, transport, clock, logger });
+await client.put("notes.txt", bytes);
+```
+
+The Data node connects back to deliver the ack, so the client's machine must accept inbound connections.
 
 ## Release
 
@@ -60,6 +73,7 @@ dfs-ts/
 ├── tsconfig.json     strict, lib ES2022, types: [] (no Node globals)
 ├── src/
 │   ├── index.ts      the only public entry
+│   ├── client.ts     createClient: one call per write
 │   ├── types.ts      NodeAddress, Role, NodeConfig
 │   ├── protocol/     packets, codec, bytes: pure
 │   ├── core/         sans-IO processors (`handle(input) → outputs`); never imports `driver/`
@@ -67,7 +81,7 @@ dfs-ts/
 └── test/             bun test
 ```
 
-Lands with M1.1 and later, per file: `driver/outbox.ts` and `client.ts`.
+Lands later: `driver/outbox.ts`.
 
 ## Rules
 
