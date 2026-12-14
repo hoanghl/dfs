@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 — 2026-12-14
+## Unreleased
 
 - `createClient(...).put(name, data)`: asks DNS for the Master, asks the Master for a Data node, uploads and waits for the ack, on its own listener. It rejects when the name is invalid, the data is empty, there is no Master or Data node, a send fails, or a reply takes longer than `timeoutMs` (default `DEFAULT_PUT_TIMEOUT_MS` = 30 s); nothing is retried.
 - End-to-end write test on the memory network with DNS, Master and two Data nodes; README status is M1.3.
