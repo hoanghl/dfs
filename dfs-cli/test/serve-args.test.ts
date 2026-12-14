@@ -18,7 +18,12 @@ describe("parseServeArgs accepts", () => {
   test.each([
     ["dns defaults", ["--role", "dns"], { ...common, role: "dns", port: 7889 }],
     ["master defaults", ["--role", "master", "--dns", DNS], { ...common, role: "master", port: 7888, dns, heartbeatMs: 20_000 }],
-    ["data defaults", ["--role", "data", "--dns", DNS, "--ip", "127.0.0.1"], { ...common, role: "data", port: 7888, dns, ip: "127.0.0.1", retryMs: 1_000 }],
+    ["data defaults", ["--role", "data", "--dns", DNS, "--ip", "127.0.0.1"], { ...common, role: "data", port: 7888, dns, ip: "127.0.0.1", retryMs: 1_000, dataDir: "./data" }],
+    [
+      "every data flag",
+      ["--role=data", `--dns=${DNS}`, "--ip=127.0.0.1", "--port=0", "--data-dir=./store", "--retry-ms=50", "--log-level=warn"],
+      { role: "data", port: 0, host: "0.0.0.0", logLevel: "warn", dns, ip: "127.0.0.1", retryMs: 50, dataDir: "./store" },
+    ],
     [
       "every master flag",
       ["--role=master", `--dns=${DNS}`, "--port", "0", "--host", "127.0.0.1", "--heartbeat-ms", "50", "--log-level", "debug"],
@@ -42,6 +47,8 @@ describe("parseServeArgs rejects", () => {
     ["data without --ip", ["--role", "data", "--dns", DNS], "--ip <ipv4> is required"],
     ["an unroutable --ip", ["--role", "data", "--dns", DNS, "--ip", "0.0.0.0"], "--ip must be an IPv4 address"],
     ["--ip on a master", ["--role", "master", "--dns", DNS, "--ip", "127.0.0.1"], "data only"],
+    ["--data-dir on a master", ["--role", "master", "--dns", DNS, "--data-dir", "./store"], "data only"],
+    ["an empty --data-dir", ["--role", "data", "--dns", DNS, "--ip", "127.0.0.1", "--data-dir="], "--data-dir must be"],
     ["an IPv6 --host", ["--role", "dns", "--host", "::1"], "--host must be"],
     ["a port above 65535", ["--role", "dns", "--port", "65536"], "--port must be"],
     ["an unknown log level", ["--role", "dns", "--log-level", "trace"], "--log-level must be"],
