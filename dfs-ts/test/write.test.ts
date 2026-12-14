@@ -11,7 +11,7 @@ import { MasterProcessor } from "../src/core/master.ts";
 import type { Processor } from "../src/core/processor.ts";
 import { StorageProcessor } from "../src/core/storage.ts";
 import { NodeDriver } from "../src/driver/driver.ts";
-import type { BlobStore } from "../src/driver/platform.ts";
+import type { BlobStore, Transport } from "../src/driver/platform.ts";
 import type { NodeAddress } from "../src/types.ts";
 import {
   createManualClock,
@@ -27,8 +27,8 @@ const DATA_1: NodeAddress = { ip: "10.0.0.5", port: 7001 };
 const DATA_2: NodeAddress = { ip: "10.0.0.6", port: 7002 };
 const BYTES = new TextEncoder().encode("hello");
 
-/** DNS, Master and two Data nodes, joined, plus a client; each Data node gets its own store. */
-async function cluster(stores: readonly [BlobStore, BlobStore]) {
+/** DNS, Master and one Data node per store (at most two), joined, plus a client. */
+async function cluster(stores: readonly BlobStore[]) {
   const network = createMemoryNetwork();
   const catalog = new Catalog();
   const start = async (processor: Processor, address: NodeAddress, store?: BlobStore) => {
@@ -47,19 +47,30 @@ async function cluster(stores: readonly [BlobStore, BlobStore]) {
   const nodes = [
     await start(new DnsProcessor(new Cluster()), DNS),
     await start(new MasterProcessor(DNS, new Cluster(), { catalog }), MASTER),
-    await dataNode(DATA_1, stores[0]),
-    await dataNode(DATA_2, stores[1]),
   ];
+  for (const [index, store] of stores.entries()) {
+    nodes.push(await dataNode([DATA_1, DATA_2][index] as NodeAddress, store));
+  }
   const clock = createManualClock();
-  const transport = network.createTransport("10.0.0.9");
+  const inner = network.createTransport("10.0.0.9");
+  /** Ports the client is still listening on. */
+  const open = new Set<number>();
+  const transport: Transport = {
+    send: (to, bytes) => inner.send(to, bytes),
+    async listen(port, onFrame) {
+      const server = await inner.listen(port, onFrame);
+      open.add(server.port);
+      return { port: server.port, close: async () => (open.delete(server.port), server.close()) };
+    },
+  };
   const client = createClient({ dns: DNS, transport, clock, logger: createRecordingLogger() });
-  return { catalog, clock, client, stop: () => Promise.all(nodes.map((node) => node.stop())) };
+  return { catalog, clock, client, open, stop: () => Promise.all(nodes.map((node) => node.stop())) };
 }
 
 describe("Write end to end", () => {
   test("W1 put stores the bytes on the least-loaded Data node and the Master records it", async () => {
     const stores = [createMemoryBlobStore(), createMemoryBlobStore()] as const;
-    const { catalog, client, stop } = await cluster(stores);
+    const { catalog, client, open, stop } = await cluster(stores);
 
     await client.put("a.txt", BYTES);
     expect(await stores[0].read("a.txt")).toEqual(BYTES);
@@ -70,6 +81,10 @@ describe("Write end to end", () => {
     expect(await stores[1].read("b.txt")).toEqual(BYTES);
     await settle();
     expect(catalog.holder("b.txt")).toEqual(DATA_2);
+
+    // Overlapping puts listen on their own ports, so neither takes the other's replies.
+    await Promise.all([client.put("c.txt", BYTES), client.put("d.txt", BYTES)]);
+    expect(open.size).toBe(0);
     await stop();
   });
 
@@ -84,6 +99,16 @@ describe("Write end to end", () => {
 
     expect(await failure).toBe('put "a.txt" failed: no reply from 10.0.0.5:7001 within 30000 ms');
     expect(catalog.holder("a.txt")).toBeUndefined();
+    await stop();
+  });
+
+  test("W3 put rejects with no Data node, a bad name or an empty file, and closes its listener", async () => {
+    const { client, open, stop } = await cluster([]);
+
+    await expect(client.put("a.txt", BYTES)).rejects.toThrow("master has no data node for the file");
+    await expect(client.put("a/b", BYTES)).rejects.toThrow(RangeError);
+    await expect(client.put("a.txt", new Uint8Array(0))).rejects.toThrow(RangeError);
+    expect(open.size).toBe(0);
     await stop();
   });
 });
