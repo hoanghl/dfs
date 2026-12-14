@@ -5,7 +5,7 @@
     "": {
       "name": "dfs-cli",
       "dependencies": {
-        "dfs-core": "npm:@hoanghl/dfs-core@0.1.1",
+        "dfs-core": "npm:@hoanghl/dfs-core@0.1.2",
       },
       "devDependencies": {
         "@types/bun": "^1.4.5",
@@ -20,7 +20,7 @@
 
     "bun-types": ["bun-types@1.4.5", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg=="],
 
-    "dfs-core": ["@hoanghl/dfs-core@0.1.1", "https://npm.pkg.github.com/download/@hoanghl/dfs-core/0.1.1/2ba48ceafb19949b33d8f0ae731f7d1dd4acd5eb", {}, "sha512-mBmaoO32JFgMVDvfaai903LFURXkcpYDvcwrwB/tRKWVmluG+9Gj8v3I25edmnHw2WD/IqlYVh9PqP1rxiajPw=="],
+    "dfs-core": ["@hoanghl/dfs-core@0.1.2", "https://npm.pkg.github.com/download/@hoanghl/dfs-core/0.1.2/a8b1f610fa91dc2f68fd817095bd0c171e7a433d", {}, "sha512-87ubnU/4+DoezQxOzTWDSu7eQOIo3qnxQ1vmyUJSBu5A5o32dwjVJtgmW71mpx/oyTTvLrT4OMje+jfEShGgyQ=="],
 
     "typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
 

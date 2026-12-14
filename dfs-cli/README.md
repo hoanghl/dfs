@@ -1,6 +1,6 @@
 # `dfs-cli` — the `dfs` command
 
-Bun + TypeScript command-line interface for the DFS cluster. Status: `dfs serve` runs a DNS, Master or Data node. There are no file commands yet.
+Bun + TypeScript command-line interface for the DFS cluster. Status: `dfs serve` runs a DNS, Master or Data node, and `dfs put` stores one file through them.
 
 ## `dfs serve`
 
@@ -15,10 +15,11 @@ On one host, in three terminals (from source, write `bun run dev --` in place of
 ```bash
 dfs serve --role dns
 dfs serve --role master --dns 127.0.0.1:7889
-dfs serve --role data   --dns 127.0.0.1:7889 --ip 127.0.0.1 --port 7890   # 7888 is the Master's
+dfs serve --role data   --dns 127.0.0.1:7889 --ip 127.0.0.1 --port 7890 --data-dir ./data
 ```
 
 - **Start DNS first.** A Master or Data node that cannot reach DNS logs `send failed` and does not try again; restart it. A Data node started before the Master does keep asking.
+- **The Data node stores uploads under `--data-dir`** (default `./data`). It creates the directory on the first write and keeps files flat under it. That is where a stored file ends up.
 - **A failed send is not retried.** Data logs `data notified master` before the send settles, so a reachable DNS that names an unreachable Master leaves `send failed` beside that success line until you restart the Data node.
 - **Across machines**, give `--dns` the DNS host's LAN IP, even to a Master on that host: DNS records the Master's address from the connection, and `127.0.0.1` is useless to other machines.
 - **`--ip` is where peers reach a Data node.** Data puts it in `HeartbeatAck`, so pass the LAN IP, not `0.0.0.0`; `--host` only chooses what to bind.
@@ -26,6 +27,25 @@ dfs serve --role data   --dns 127.0.0.1:7889 --ip 127.0.0.1 --port 7890   # 7888
 - Data answers the Master's heartbeats; marking a silent node down waits for M2.2.
 
 Stdout carries the startup line; logs go to stderr.
+
+## `dfs put`
+
+```text
+dfs put <path> --dns <ip:port> [--name <name>] [--host <ipv4>] [--port <n>] [--timeout-ms <n>] [--log-level <level>]
+```
+
+It stores one file through a running cluster and prints where it landed:
+
+```bash
+dfs put ./photo.jpg --dns 127.0.0.1:7889
+# dfs put: stored photo.jpg (48213 bytes) on 127.0.0.1:7890
+```
+
+- **The name defaults to the path's base name**; `--name` overrides it.
+- **The client listens for replies on `--host`:`--port`.** The defaults are `0.0.0.0` and `0` (any free port), and the Data node dials back the IP it saw, so the host must be reachable from the Data node.
+- **One frame carries at most 64 MiB.** A larger file is rejected before anything is sent (exit 1); streaming larger files is later work.
+- **`--timeout-ms` bounds each reply**, including the upload; it defaults to 30000. After a timeout the file may still have been stored.
+- Exit codes: `0` stored, `1` failed put or unreadable file, `2` usage error.
 
 ## Install
 
@@ -58,10 +78,12 @@ dfs-cli/
 │   ├── commands/
 │   │   ├── command.ts    Command and Io types
 │   │   ├── index.ts      COMMANDS registry
-│   │   └── serve.ts      `dfs serve`: flags, role → processor → NodeDriver
+│   │   ├── serve.ts      `dfs serve`: flags, role → processor → NodeDriver
+│   │   └── put.ts        `dfs put`: flags, file checks, client → stored line
 │   └── platform/         Node adapters for `dfs-core`
-│       ├── node.ts       the set `serve` runs on
+│       ├── node.ts       the set `serve` and `put` run on
 │       ├── tcp.ts        Transport: one TCP connection per frame
+│       ├── blobs.ts      BlobStore: flat files under a data directory
 │       ├── clock.ts      Clock
 │       ├── logger.ts     Logger
 │       └── address.ts    parse `ip:port` and bounded integers

@@ -3,12 +3,14 @@ import { parseArgs } from "node:util";
 
 import {
   Cluster,
+  CombinedProcessor,
   DataProcessor,
   DEFAULT_HEARTBEAT_MS,
   DEFAULT_RETRY_MS,
   DnsProcessor,
   MasterProcessor,
   NodeDriver,
+  StorageProcessor,
   type NodeAddress,
   type Processor,
 } from "dfs-core";
@@ -23,6 +25,8 @@ const ROLES = ["dns", "master", "data"] as const;
 const DNS_PORT = 7889;
 const NODE_PORT = 7888;
 const DEFAULT_HOST = "0.0.0.0";
+/** Where a Data node keeps uploads, as Rust's `dir_data` does. */
+const DEFAULT_DATA_DIR = "./data";
 /** The longest delay `setTimeout` takes; a longer one fires at once. */
 const MAX_DELAY_MS = 2_147_483_647;
 
@@ -36,7 +40,13 @@ export type ServeOptions = CommonOptions &
   (
     | { readonly role: "dns" }
     | { readonly role: "master"; readonly dns: NodeAddress; readonly heartbeatMs: number }
-    | { readonly role: "data"; readonly dns: NodeAddress; readonly ip: string; readonly retryMs: number }
+    | {
+        readonly role: "data";
+        readonly dns: NodeAddress;
+        readonly ip: string;
+        readonly retryMs: number;
+        readonly dataDir: string;
+      }
   );
 
 export type ParsedServeArgs =
@@ -54,6 +64,7 @@ Options:
   --port <n>            listen port; default ${DNS_PORT} for dns, ${NODE_PORT} otherwise; 0 picks a free one
   --host <ipv4>         bind address; default ${DEFAULT_HOST}
   --ip <ipv4>           data only: the address other nodes use to reach it; required
+  --data-dir <dir>      data only: where uploads are stored; default ${DEFAULT_DATA_DIR}
   --retry-ms <n>        data only: pause before asking DNS again while it knows no master; default ${DEFAULT_RETRY_MS}
   --heartbeat-ms <n>    master only: pause between heartbeats; default ${DEFAULT_HEARTBEAT_MS}
   --log-level <level>   debug | info | warn | error; default info
@@ -70,6 +81,7 @@ function readFlags(args: readonly string[]) {
       port: { type: "string" },
       host: { type: "string" },
       ip: { type: "string" },
+      "data-dir": { type: "string" },
       "retry-ms": { type: "string" },
       "heartbeat-ms": { type: "string" },
       "log-level": { type: "string" },
@@ -112,6 +124,9 @@ export function parseServeArgs(args: readonly string[]): ParsedServeArgs {
     return fail("--heartbeat-ms applies to --role master only");
   }
   if (flags.ip !== undefined && role !== "data") return fail("--ip applies to --role data only");
+  if (flags["data-dir"] !== undefined && role !== "data") {
+    return fail("--data-dir applies to --role data only");
+  }
 
   const common: CommonOptions = { host, port, logLevel };
 
@@ -134,7 +149,9 @@ export function parseServeArgs(args: readonly string[]): ParsedServeArgs {
     if (flags.ip === undefined) return fail("--ip <ipv4> is required with --role data");
     const ip = parseIpv4(flags.ip);
     if (ip === null) return fail(`--ip must be an IPv4 address a peer can reach, got '${flags.ip}'`);
-    return { kind: "options", options: { ...common, role, dns, ip, retryMs: delay } };
+    const dataDir = flags["data-dir"] ?? DEFAULT_DATA_DIR;
+    if (dataDir.length === 0) return fail("--data-dir must be a directory path, got ''");
+    return { kind: "options", options: { ...common, role, dns, ip, retryMs: delay, dataDir } };
   }
   return { kind: "options", options: { ...common, role, dns, heartbeatMs: delay } };
 }
@@ -145,8 +162,12 @@ function buildProcessor(options: ServeOptions): Processor {
       return new DnsProcessor(new Cluster());
     case "master":
       return new MasterProcessor(options.dns, new Cluster(), { heartbeatMs: options.heartbeatMs });
-    case "data":
-      return new DataProcessor(options.dns, { ip: options.ip, retryMs: options.retryMs });
+    case "data": {
+      const data = new DataProcessor(options.dns, { ip: options.ip, retryMs: options.retryMs });
+      // Storage asks the Data role for the Master, which learns it from DNS.
+      const storage = new StorageProcessor(() => data.masterAddress);
+      return new CombinedProcessor([data, storage]);
+    }
   }
 }
 
@@ -182,7 +203,14 @@ export function createServeCommand(platform: Platform): Command {
       const { options } = parsed;
       const logger = platform.createLogger(options.logLevel, io.err);
       const tcp = platform.createTransport({ host: options.host, logger });
-      const driver = new NodeDriver(buildProcessor(options), tcp.transport, platform.clock, logger);
+      const store = options.role === "data" ? platform.createBlobStore(options.dataDir) : undefined;
+      const driver = new NodeDriver(
+        buildProcessor(options),
+        tcp.transport,
+        platform.clock,
+        logger,
+        store,
+      );
 
       // A failed bind rejects here, and `run()` turns that into exit code 1.
       await driver.start(options.port);
