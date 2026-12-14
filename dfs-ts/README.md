@@ -19,7 +19,7 @@ Apps, including `dfs-cli` in this repo, install the published package:
 3. Pin an exact version in the app's `package.json`. The `npm:` alias keeps `import … from "dfs-core"` unchanged:
 
    ```jsonc
-   "dependencies": { "dfs-core": "npm:@hoanghl/dfs-core@0.1.0" }
+   "dependencies": { "dfs-core": "npm:@hoanghl/dfs-core@0.1.2" }
    ```
 
 4. Export `GITHUB_PACKAGES_TOKEN` and run `bun install`. Cloud builds (EAS, CI) need it as a secret of the same name.
