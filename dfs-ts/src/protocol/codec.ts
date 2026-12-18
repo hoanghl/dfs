@@ -36,7 +36,10 @@ import {
   createHeartbeatAck,
   createNotify,
   createRequestFromClient,
+  createRequestSendReplica,
   createResponseNodeIp,
+  createSendReplica,
+  createSendReplicaAck,
   PacketId,
   roleFromCode,
   roleToCode,
@@ -47,7 +50,7 @@ import {
 /** Bytes before the payload: `packetId` + `payloadSize`. */
 export const FRAME_HEADER_SIZE = 5;
 
-/** `|`, the byte `ClientUpload` separates the filename from the data with. */
+/** `|`, the byte `ClientUpload` and `SendReplica` separate the filename from the data with. */
 const SEPARATOR_CODE = 0x7c;
 
 /** Minimal result type, so protocol failures stay values instead of throws. */
@@ -70,7 +73,7 @@ export type ProtocolErrorCode =
   | "invalid_action"
   /** A file name the shared rule rejects: length, separator, control or UTF-8. */
   | "invalid_filename"
-  /** `ClientUpload` has no `||` between its filename and its data. */
+  /** `ClientUpload` or `SendReplica` has no `||` between its filename and its data. */
   | "missing_separator"
   /** Packet id this milestone does not handle (including `Default`, 0). */
   | "unknown_packet";
@@ -174,6 +177,29 @@ function encodePayload(packet: Packet): Uint8Array {
     }
     case PacketId.ClientUploadAck: {
       return new Uint8Array(0);
+    }
+    case PacketId.RequestSendReplica: {
+      const name = encodeName(packet.name);
+      const payload = new Uint8Array(6 + name.length);
+      writeIpv4(payload, 0, packet.target.ip);
+      writeU16BE(payload, 4, packet.target.port);
+      payload.set(name, 6);
+      return payload;
+    }
+    case PacketId.SendReplica: {
+      if (packet.data.length === 0) {
+        throw new RangeError("SendReplica needs at least one byte of data");
+      }
+      const name = encodeName(packet.name);
+      const payload = new Uint8Array(2 + name.length + packet.data.length);
+      payload.set(name, 0);
+      payload[name.length] = SEPARATOR_CODE;
+      payload[name.length + 1] = SEPARATOR_CODE;
+      payload.set(packet.data, 2 + name.length);
+      return payload;
+    }
+    case PacketId.SendReplicaAck: {
+      return encodeName(packet.name);
     }
   }
 }
@@ -301,6 +327,40 @@ export function decode(frame: Uint8Array): Result<Packet, ProtocolError> {
       return decodeClientUpload(packetId, frame, payloadSize);
     }
 
+    case PacketId.RequestSendReplica: {
+      if (payloadSize < 7) {
+        return tooShort("RequestSendReplica", packetId, 7, payloadSize);
+      }
+      const name = decodeName(frame, FRAME_HEADER_SIZE + 6, payloadSize - 6);
+      if (name === null) {
+        return invalidFilename("RequestSendReplica", packetId, payloadSize);
+      }
+      return ok(
+        createRequestSendReplica(
+          {
+            ip: readIpv4(frame, FRAME_HEADER_SIZE),
+            port: readU16BE(frame, FRAME_HEADER_SIZE + 4),
+          },
+          name,
+        ),
+      );
+    }
+
+    case PacketId.SendReplica: {
+      return decodeSendReplica(packetId, frame, payloadSize);
+    }
+
+    case PacketId.SendReplicaAck: {
+      if (payloadSize === 0) {
+        return tooShort("SendReplicaAck", packetId, 1, payloadSize);
+      }
+      const name = decodeName(frame, FRAME_HEADER_SIZE, payloadSize);
+      if (name === null) {
+        return invalidFilename("SendReplicaAck", packetId, payloadSize);
+      }
+      return ok(createSendReplicaAck(name));
+    }
+
     case PacketId.ClientRequestAck: {
       const fields = decodeActionPortName(packetId, "ClientRequestAck", frame, payloadSize);
       if (!fields.ok) {
@@ -404,8 +464,60 @@ function decodeClientUpload(
   if (payloadSize < 2) {
     return tooShort("ClientUpload", packetId, 2, payloadSize);
   }
+  const fields = decodeSeparatedPayload(
+    "ClientUpload",
+    packetId,
+    frame,
+    payloadSize,
+    2,
+  );
+  if (!fields.ok) {
+    return fields;
+  }
+  return ok(
+    createClientUpload(
+      readU16BE(frame, FRAME_HEADER_SIZE),
+      fields.value.name,
+      fields.value.data,
+    ),
+  );
+}
 
-  const nameStart = 2;
+/** Decode `name + '||' + data`, with the same rules as `ClientUpload`. */
+function decodeSendReplica(
+  packetId: number,
+  frame: Uint8Array,
+  payloadSize: number,
+): Result<Packet, ProtocolError> {
+  const fields = decodeSeparatedPayload(
+    "SendReplica",
+    packetId,
+    frame,
+    payloadSize,
+    0,
+  );
+  if (!fields.ok) {
+    return fields;
+  }
+  return ok(createSendReplica(fields.value.name, fields.value.data));
+}
+
+interface SeparatedPayload {
+  readonly name: string;
+  readonly data: Uint8Array;
+}
+
+/**
+ * Decode `prefix + name + '||' + data`, scanning for the first `||` at or
+ * after `nameStart`. Data is a view into the frame, not a copy.
+ */
+function decodeSeparatedPayload(
+  packetName: string,
+  packetId: number,
+  frame: Uint8Array,
+  payloadSize: number,
+  nameStart: number,
+): Result<SeparatedPayload, ProtocolError> {
   let separator = -1;
   for (let index = nameStart; index + 1 < payloadSize; index += 1) {
     if (
@@ -419,18 +531,17 @@ function decodeClientUpload(
   if (separator < 0) {
     return fail({
       code: "missing_separator",
-      message: "ClientUpload has no '||' between its filename and its data",
+      message: `${packetName} has no '||' between its filename and its data`,
       packetId,
       actualPayloadSize: payloadSize,
     });
   }
 
-  // A view into the frame, not a copy: callers must not reuse the frame buffer.
   const data = frame.subarray(FRAME_HEADER_SIZE + separator + 2);
   if (data.length === 0) {
     return fail({
       code: "invalid_payload_size",
-      message: "ClientUpload carries no bytes after its name separator",
+      message: `${packetName} carries no bytes after its name separator`,
       packetId,
       actualPayloadSize: payloadSize,
     });
@@ -442,9 +553,9 @@ function decodeClientUpload(
     separator - nameStart,
   );
   if (name === null) {
-    return invalidFilename("ClientUpload", packetId, payloadSize);
+    return invalidFilename(packetName, packetId, payloadSize);
   }
-  return ok(createClientUpload(readU16BE(frame, FRAME_HEADER_SIZE), name, data));
+  return ok({ name, data });
 }
 
 /** Strict UTF-8 plus the shared rule; `null` on a name that may not travel. */

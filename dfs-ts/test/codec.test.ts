@@ -18,7 +18,10 @@ import {
   createHeartbeatAck,
   createNotify,
   createRequestFromClient,
+  createRequestSendReplica,
   createResponseNodeIp,
+  createSendReplica,
+  createSendReplicaAck,
   PacketId,
   type Packet,
 } from "../src/protocol/packets.ts";
@@ -287,7 +290,7 @@ describe("C8 unknown role byte", () => {
 
 describe("C9 unknown packet id", () => {
   test("ids this milestone does not handle", () => {
-    for (const packetId of [0, 11, 18, 255]) {
+    for (const packetId of [0, 11, 13, 14, 17, 18, 255]) {
       const error = expectError(
         frameOf(packetId, []),
         "unknown_packet",
@@ -527,5 +530,105 @@ describe("C24 UTF-8 helpers", () => {
   test("encoding an unpaired surrogate throws", () => {
     expect(() => utf8ToBytes("\ud800")).toThrow(RangeError);
     expect(() => utf8ToBytes("\udc00")).toThrow(RangeError);
+  });
+});
+
+describe("C25 RequestSendReplica golden bytes", () => {
+  test("target 192.168.0.10:7001, a.txt", () => {
+    expectGolden(
+      createRequestSendReplica({ ip: "192.168.0.10", port: 7001 }, "a.txt"),
+      "03 00 00 00 0B C0 A8 00 0A 1B 59 61 2E 74 78 74",
+    );
+  });
+});
+
+describe("C26 RequestSendReplica short payloads", () => {
+  test("shorter than IP + port + one name byte", () => {
+    for (const size of [0, 5, 6]) {
+      const error = expectError(
+        frameOf(PacketId.RequestSendReplica, new Array<number>(size).fill(0)),
+        "invalid_payload_size",
+      );
+      expect(error.packetId).toBe(PacketId.RequestSendReplica);
+      expect(error.actualPayloadSize).toBe(size);
+    }
+  });
+});
+
+describe("C27 SendReplica", () => {
+  test("golden bytes for a.txt, hi", () => {
+    expectGolden(
+      createSendReplica("a.txt", Uint8Array.from(asciiBytes("hi"))),
+      "04 00 00 00 09 61 2E 74 78 74 7C 7C 68 69",
+    );
+  });
+
+  test("data containing || round-trips, as a view into the frame", () => {
+    const packet = createSendReplica(
+      "a.txt",
+      Uint8Array.from(asciiBytes("a||b||c")),
+    );
+    expect(expectOk(decode(encode(packet)))).toEqual(packet);
+
+    const frame = encode(packet);
+    const decoded = expectOk(decode(frame));
+    if (decoded.id !== PacketId.SendReplica) {
+      throw new Error(`expected a SendReplica, got id ${decoded.id}`);
+    }
+    expect(decoded.data.buffer).toBe(frame.buffer);
+    expect(decoded.data.byteOffset).toBeGreaterThan(0);
+  });
+
+  test("missing separator, no data and a lone trailing | are errors", () => {
+    expectError(
+      frameOf(PacketId.SendReplica, asciiBytes("a.txt")),
+      "missing_separator",
+    );
+    expectError(
+      frameOf(PacketId.SendReplica, [...asciiBytes("a.txt"), 0x7c, 0x7c]),
+      "invalid_payload_size",
+    );
+    expectError(
+      frameOf(PacketId.SendReplica, [...asciiBytes("a.txt"), 0x7c]),
+      "missing_separator",
+    );
+    expect(() =>
+      encode(createSendReplica("a.txt", new Uint8Array(0))),
+    ).toThrow(RangeError);
+  });
+});
+
+describe("C28 SendReplicaAck", () => {
+  test("golden bytes for a.txt; an empty payload is invalid_payload_size", () => {
+    expectGolden(
+      createSendReplicaAck("a.txt"),
+      "05 00 00 00 05 61 2E 74 78 74",
+    );
+    expectError(frameOf(PacketId.SendReplicaAck, []), "invalid_payload_size");
+  });
+});
+
+describe("C29 bad names in the replication packets", () => {
+  const badNames: [string, number[]][] = [
+    ["slash", asciiBytes("a/b")],
+    ["dot dot", asciiBytes("..")],
+    ["pipe", asciiBytes("a|b")],
+    ["invalid UTF-8", [0xc3, 0x28]],
+    ["256 bytes", new Array<number>(256).fill(0x61)],
+  ];
+
+  test("all three reject them as invalid_filename", () => {
+    for (const [, bytes] of badNames) {
+      const frames = [
+        frameOf(PacketId.RequestSendReplica, [
+          0xc0, 0xa8, 0x00, 0x0a, 0x1b, 0x59, ...bytes,
+        ]),
+        frameOf(PacketId.SendReplica, [...bytes, 0x7c, 0x7c, 0x68, 0x69]),
+        frameOf(PacketId.SendReplicaAck, bytes),
+      ];
+      for (const frame of frames) {
+        expectError(frame, "invalid_filename");
+      }
+    }
   });
 });

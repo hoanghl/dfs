@@ -1,6 +1,6 @@
 /**
- * Packets exchanged by the nodes (initialization, heartbeat and client
- * writes), plus the wire codes they share.
+ * Packets exchanged by the nodes (initialization, heartbeat, client writes and
+ * replication), plus the wire codes they share.
  *
  * A packet is a plain value: no bytes, no I/O. Only `codec.ts` knows the frame
  * layout, and only the platform adapters see sockets.
@@ -9,12 +9,15 @@
 import type { NodeAddress, Role } from "../types.js";
 
 /**
- * Packet ids from the Rust `PacketId`. Only the M1.1 to M1.3 packets are
+ * Packet ids from the Rust `PacketId`. Only the M1.1 to M1.4 packets are
  * listed; the remaining ids arrive with the milestone that needs them.
  */
 export const PacketId = {
   Heartbeat: 1,
   HeartbeatAck: 2,
+  RequestSendReplica: 3,
+  SendReplica: 4,
+  SendReplicaAck: 5,
   AskIp: 6,
   AskIpAck: 7,
   RequestFromClient: 8,
@@ -132,6 +135,33 @@ export interface ClientUploadAckPacket {
   readonly id: typeof PacketId.ClientUploadAck;
 }
 
+/** Master → holder A: "send this file to the target node". */
+export interface RequestSendReplicaPacket {
+  readonly id: typeof PacketId.RequestSendReplica;
+  /** Data node that will receive the copy. */
+  readonly target: NodeAddress;
+  readonly name: string;
+}
+
+/** Holder A → target B: the file bytes, after splitting on `||`. */
+export interface SendReplicaPacket {
+  readonly id: typeof PacketId.SendReplica;
+  readonly name: string;
+  /** A `subarray` view of the decoded frame, not a copy. */
+  readonly data: Uint8Array;
+}
+
+/**
+ * Target B → Master: "I stored the replica".
+ *
+ * The payload is only the name; the Master gets the IP from the socket and
+ * matches the pending request by name and peer IP.
+ */
+export interface SendReplicaAckPacket {
+  readonly id: typeof PacketId.SendReplicaAck;
+  readonly name: string;
+}
+
 /** Every packet this milestone can encode and decode. */
 export type Packet =
   | HeartbeatPacket
@@ -143,7 +173,10 @@ export type Packet =
   | ClientUploadPacket
   | ClientRequestAckPacket
   | NotifyPacket
-  | ClientUploadAckPacket;
+  | ClientUploadAckPacket
+  | RequestSendReplicaPacket
+  | SendReplicaPacket
+  | SendReplicaAckPacket;
 
 /** Build a `Heartbeat` packet. */
 export function createHeartbeat(port: number): HeartbeatPacket {
@@ -205,6 +238,27 @@ export function createClientUploadAck(): ClientUploadAckPacket {
 /** Build a `Notify` packet. */
 export function createNotify(role: Role, port: number): NotifyPacket {
   return { id: PacketId.Notify, role, port };
+}
+
+/** Build a `RequestSendReplica` packet. */
+export function createRequestSendReplica(
+  target: NodeAddress,
+  name: string,
+): RequestSendReplicaPacket {
+  return { id: PacketId.RequestSendReplica, target, name };
+}
+
+/** Build a `SendReplica` packet. */
+export function createSendReplica(
+  name: string,
+  data: Uint8Array,
+): SendReplicaPacket {
+  return { id: PacketId.SendReplica, name, data };
+}
+
+/** Build a `SendReplicaAck` packet. */
+export function createSendReplicaAck(name: string): SendReplicaAckPacket {
+  return { id: PacketId.SendReplicaAck, name };
 }
 
 /** Encode a role for the wire. Throws only on a role that has no code. */
