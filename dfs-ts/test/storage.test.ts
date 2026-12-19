@@ -14,6 +14,9 @@ import {
   createClientUploadAck,
   createHeartbeat,
   createNotify,
+  createRequestSendReplica,
+  createSendReplica,
+  createSendReplicaAck,
   type Packet,
 } from "../src/protocol/packets.ts";
 import type { NodeAddress } from "../src/types.ts";
@@ -28,8 +31,10 @@ import {
 const DNS: NodeAddress = { ip: "10.0.0.1", port: 53 };
 const MASTER: NodeAddress = { ip: "10.0.0.4", port: 7000 };
 const DATA: NodeAddress = { ip: "10.0.0.5", port: 7001 };
+const TARGET: NodeAddress = { ip: "10.0.0.6", port: 7002 };
 const NOW = 1_000;
 const BYTES = new Uint8Array([9, 8, 7]);
+const REPLICA_BYTES = new Uint8Array([4, 5, 6]);
 
 function setup(master: NodeAddress | null = MASTER) {
   const storage = new StorageProcessor(() => master);
@@ -39,9 +44,15 @@ function setup(master: NodeAddress | null = MASTER) {
     storage.handle({ kind: "frame", bytes: encode(packet), peer: { ip, port: 55_000 }, now: NOW });
   const upload = (name: string, clientPort = 9000, ip?: string) =>
     frame(createClientUpload(clientPort, name, BYTES), ip);
+  const request = (name: string, target = TARGET) => frame(createRequestSendReplica(target, name));
+  const replica = (name: string, data = REPLICA_BYTES) => frame(createSendReplica(name, data));
   const result = (writeId: number, ok = true) =>
     storage.handle({ kind: "writeBlobResult", writeId, ok, ...(ok ? {} : { error: "disk full" }), now: NOW });
-  return { storage, frame, upload, result };
+  const readOk = (readId: number, data: Uint8Array = BYTES) =>
+    storage.handle({ kind: "readBlobResult", readId, ok: true, data, now: NOW });
+  const readFail = (readId: number, error = "no blob named notes.txt") =>
+    storage.handle({ kind: "readBlobResult", readId, ok: false, error, now: NOW });
+  return { storage, frame, upload, request, replica, result, readOk, readFail };
 }
 
 /** The `writeId` of the only output, which must be a `writeBlob`. */
@@ -49,6 +60,13 @@ function writeIdOf(outputs: Output[]): number {
   const [output] = outputs;
   if (outputs.length !== 1 || output?.kind !== "writeBlob") throw new Error("expected one writeBlob output");
   return output.writeId;
+}
+
+/** The `readId` of the only output, which must be a `readBlob`. */
+function readIdOf(outputs: Output[]): number {
+  const [output] = outputs;
+  if (outputs.length !== 1 || output?.kind !== "readBlob") throw new Error("expected one readBlob output");
+  return output.readId;
 }
 
 /** Every `send` output, decoded. */
@@ -133,6 +151,48 @@ describe("StorageProcessor", () => {
     expect(frame(createHeartbeat(MASTER.port))).toEqual([]);
     expect(storage.handle({ kind: "frame", bytes: new Uint8Array([255]), peer: MASTER, now: NOW })).toEqual([]);
   });
+
+  test("R2–R3 RequestSendReplica asks for one read, and its result is sent to the target", () => {
+    const { request, readOk } = setup();
+
+    const outputs = request("notes.txt");
+    expect(outputs).toEqual([{ kind: "readBlob", readId: expect.any(Number), name: "notes.txt" }]);
+    expect(sends(readOk(readIdOf(outputs), REPLICA_BYTES))).toEqual([
+      { to: TARGET, packet: createSendReplica("notes.txt", REPLICA_BYTES) },
+    ]);
+  });
+
+  test("R4 a missing file logs an error and sends nothing", () => {
+    const { request, readFail } = setup();
+    const outputs = readFail(readIdOf(request("missing.txt")), "no blob named missing.txt");
+
+    expect(sends(outputs)).toEqual([]);
+    expect(logLevels(outputs)).toEqual(["error"]);
+  });
+
+  test("R5–R6 SendReplica writes exactly the received bytes, and its stored replica acks only the Master", () => {
+    const { replica, result } = setup();
+
+    const outputs = replica("notes.txt");
+    expect(outputs).toEqual([
+      { kind: "writeBlob", writeId: expect.any(Number), name: "notes.txt", data: REPLICA_BYTES },
+    ]);
+    expect(sends(result(writeIdOf(outputs)))).toEqual([
+      { to: MASTER, packet: createSendReplicaAck("notes.txt") },
+    ]);
+  });
+
+  test("R7 a failed replica write logs an error, a missing Master logs a warning, neither acks", () => {
+    const failed = setup();
+    const failedOutputs = failed.result(writeIdOf(failed.replica("notes.txt")), false);
+    expect(sends(failedOutputs)).toEqual([]);
+    expect(logLevels(failedOutputs)).toEqual(["error"]);
+
+    const orphan = setup(null);
+    const orphanOutputs = orphan.result(writeIdOf(orphan.replica("notes.txt")));
+    expect(sends(orphanOutputs)).toEqual([]);
+    expect(logLevels(orphanOutputs)).toEqual(["warn"]);
+  });
 });
 
 describe("Data node with storage", () => {
@@ -175,5 +235,60 @@ describe("Data node with storage", () => {
       createClientRequestAck("write", DATA.port, "notes.txt"),
     ]);
     await node.stop();
+  });
+
+  test("R8 an upload and a replica in flight, settling in reverse order, each get their own acks", () => {
+    const { upload, replica, result } = setup();
+    const uploadId = writeIdOf(upload("upload.txt"));
+    const replicaId = writeIdOf(replica("replica.txt"));
+
+    expect(replicaId).not.toBe(uploadId);
+    expect(sends(result(replicaId))).toEqual([{ to: MASTER, packet: createSendReplicaAck("replica.txt") }]);
+    expect(sends(result(uploadId))).toEqual([
+      { to: { ip: "10.0.0.9", port: 9000 }, packet: createClientUploadAck() },
+      { to: MASTER, packet: createClientRequestAck("write", DATA.port, "upload.txt") },
+    ]);
+  });
+
+  test("R9 two combined Data nodes: B stores A's bytes and the Master gets SendReplicaAck", async () => {
+    const network = createMemoryNetwork();
+    const clock = createManualClock();
+    const aStore = createMemoryBlobStore();
+    const bStore = createMemoryBlobStore();
+    await aStore.write("notes.txt", BYTES);
+
+    const aData = new DataProcessor(DNS, { ip: DATA.ip });
+    const bData = new DataProcessor(DNS, { ip: TARGET.ip });
+    const a = new NodeDriver(
+      new CombinedProcessor([aData, new StorageProcessor(() => MASTER)]),
+      network.createTransport(DATA.ip),
+      clock,
+      createRecordingLogger(),
+      aStore,
+    );
+    const b = new NodeDriver(
+      new CombinedProcessor([bData, new StorageProcessor(() => MASTER)]),
+      network.createTransport(TARGET.ip),
+      clock,
+      createRecordingLogger(),
+      bStore,
+    );
+
+    const masterTransport = network.createTransport(MASTER.ip);
+    const masterReceived: Packet[] = [];
+    await masterTransport.listen(MASTER.port, (bytes) => {
+      const decoded = decode(bytes);
+      if (decoded.ok) masterReceived.push(decoded.value);
+    });
+
+    await a.start(DATA.port);
+    await b.start(TARGET.port);
+    await masterTransport.send(DATA, encode(createRequestSendReplica(TARGET, "notes.txt")));
+    await settle();
+
+    expect(await bStore.read("notes.txt")).toEqual(BYTES);
+    expect(masterReceived).toEqual([createSendReplicaAck("notes.txt")]);
+    await a.stop();
+    await b.stop();
   });
 });

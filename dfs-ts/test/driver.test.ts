@@ -49,28 +49,37 @@ class ScriptedProcessor implements Processor {
 const send = (to: NodeAddress): Output => ({ kind: "send", to, bytes: BYTES });
 
 const WRITE_ID = 7;
+const READ_ID = 3;
 const BLOB_NAME = "notes.txt";
 const BLOB = new Uint8Array([9, 8, 7]);
 
 /** A `writeBlob` output for {@link WRITE_ID}, {@link BLOB_NAME} and {@link BLOB}. */
 const writeBlob = (): Output => ({ kind: "writeBlob", writeId: WRITE_ID, name: BLOB_NAME, data: BLOB });
 
-/** A `BlobStore` that records each write and settles it with `write`. */
-function recordingBlobStore(write: BlobStore["write"] = () => Promise.resolve()) {
+/** A `readBlob` output for {@link READ_ID} and {@link BLOB_NAME}. */
+const readBlob = (): Output => ({ kind: "readBlob", readId: READ_ID, name: BLOB_NAME });
+
+/** A `BlobStore` that records each write and read, settled by `write` and `read`. */
+function recordingBlobStore(
+  write: BlobStore["write"] = () => Promise.resolve(),
+  read: BlobStore["read"] = () => Promise.resolve(BLOB),
+) {
   const writes: { name: string; data: Uint8Array }[] = [];
+  const reads: string[] = [];
   const blobStore: BlobStore = {
     async write(name, data) {
       writes.push({ name, data });
       await write(name, data);
     },
-    async read() {
-      throw new Error("unused");
+    async read(name) {
+      reads.push(name);
+      return read(name);
     },
     async has() {
       return false;
     },
   };
-  return { blobStore, writes };
+  return { blobStore, writes, reads };
 }
 
 /**
@@ -213,6 +222,67 @@ describe("NodeDriver", () => {
     await driver.start(0);
     await driver.stop();
     finish();
+    await settle();
+
+    expect(processor.kinds).toEqual(["started"]);
+  });
+
+  test("R1 calls BlobStore.read with the name of a readBlob output and feeds the bytes", async () => {
+    const processor = new ScriptedProcessor((input) => (input.kind === "started" ? [readBlob()] : []));
+    const { blobStore, reads } = recordingBlobStore();
+    const { clock, driver } = setup(processor, undefined, blobStore);
+
+    await driver.start(0);
+    await settle();
+
+    expect(reads).toEqual([BLOB_NAME]);
+    expect(processor.inputs.slice(1)).toEqual([
+      { kind: "readBlobResult", readId: READ_ID, ok: true, data: BLOB, now: clock.now() },
+    ]);
+    await driver.stop();
+  });
+
+  test("R1 feeds readBlobResult with the error text when a read rejects", async () => {
+    const processor = new ScriptedProcessor((input) => (input.kind === "started" ? [readBlob()] : []));
+    const { blobStore } = recordingBlobStore(undefined, () =>
+      Promise.reject(new Error("no blob named notes.txt")),
+    );
+    const { clock, driver } = setup(processor, undefined, blobStore);
+
+    await driver.start(0);
+    await settle();
+
+    expect(processor.inputs.slice(1)).toEqual([
+      { kind: "readBlobResult", readId: READ_ID, ok: false, error: "no blob named notes.txt", now: clock.now() },
+    ]);
+    await driver.stop();
+  });
+
+  test("R1 feeds a failed readBlobResult, never a throw, when no BlobStore is configured", async () => {
+    const processor = new ScriptedProcessor((input) => (input.kind === "started" ? [readBlob()] : []));
+    const { clock, driver } = setup(processor);
+
+    await driver.start(0);
+    await settle();
+
+    expect(processor.inputs.slice(1)).toEqual([
+      { kind: "readBlobResult", readId: READ_ID, ok: false, error: "no blob store", now: clock.now() },
+    ]);
+    await driver.stop();
+  });
+
+  test("R1 drops a readBlobResult that settles after stop", async () => {
+    let finish!: (data: Uint8Array) => void;
+    const pending = new Promise<Uint8Array>((resolve) => {
+      finish = resolve;
+    });
+    const processor = new ScriptedProcessor((input) => (input.kind === "started" ? [readBlob()] : []));
+    const { blobStore } = recordingBlobStore(undefined, () => pending);
+    const { driver } = setup(processor, undefined, blobStore);
+
+    await driver.start(0);
+    await driver.stop();
+    finish(BLOB);
     await settle();
 
     expect(processor.kinds).toEqual(["started"]);

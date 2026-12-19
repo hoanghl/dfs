@@ -18,13 +18,17 @@ export type Input =
   /** A `send` output was rejected by the transport. */
   | { readonly kind: "sendFailed"; readonly to: NodeAddress; readonly now: number }
   /** The outcome, success or failure, of the `writeBlob` output with the same `writeId`. */
-  | { readonly kind: "writeBlobResult"; readonly writeId: number; readonly ok: boolean; readonly error?: string; readonly now: number };
+  | { readonly kind: "writeBlobResult"; readonly writeId: number; readonly ok: boolean; readonly error?: string; readonly now: number }
+  /** The outcome, success or failure, of the `readBlob` output with the same `readId`. */
+  | { readonly kind: "readBlobResult"; readonly readId: number; readonly ok: boolean; readonly data?: Uint8Array; readonly error?: string; readonly now: number };
 
 /** Something the processor asks the driver to do. */
 export type Output =
   | { readonly kind: "send"; readonly to: NodeAddress; readonly bytes: Uint8Array }
   /** Write one blob through the driver's `BlobStore`. */
   | { readonly kind: "writeBlob"; readonly writeId: number; readonly name: string; readonly data: Uint8Array }
+  /** Read one blob through the driver's `BlobStore`. */
+  | { readonly kind: "readBlob"; readonly readId: number; readonly name: string }
   | {
       readonly kind: "log";
       readonly level: "debug" | "info" | "warn" | "error";

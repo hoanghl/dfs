@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `readBlob` output and `readBlobResult` input: a processor asks `NodeDriver` to read one blob through the optional `BlobStore` without awaiting, and gets `{ readId, ok, data?, error? }` back on a later input; with no store the read fails instead of throwing.
+- `StorageProcessor` handles replication: `RequestSendReplica` reads the holder's copy and sends `SendReplica` with its bytes to the target; `SendReplica` writes exactly the received bytes and acks the Master with `SendReplicaAck`. A failed read or write logs an error and sends nothing; a stored replica with no Master known logs a warning.
 - Codec for the three replication packets: `RequestSendReplica` (3), `SendReplica` (4) and `SendReplicaAck` (5). Unlike Rust, a short payload, a bad filename or a lone trailing `|` is an error, not a panic; `SendReplica.data` is a view into the decoded frame, and `ClientUpload` and `SendReplica` share one `||` scan.
 
 ## 0.1.2 — 2026-12-14
