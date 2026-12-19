@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Codec for the three replication packets: `RequestSendReplica` (3), `SendReplica` (4) and `SendReplicaAck` (5). Unlike Rust, a short payload, a bad filename or a lone trailing `|` is an error, not a panic; `SendReplica.data` is a view into the decoded frame, and `ClientUpload` and `SendReplica` share one `||` scan.
+
 ## 0.1.2 — 2026-12-14
 
 - `createClient(...).put(name, data)`: asks DNS for the Master, asks the Master for a Data node, uploads and waits for the ack, on its own listener. It rejects when the name is invalid, the data is empty, there is no Master or Data node, a send fails, or a reply takes longer than `timeoutMs` (default `DEFAULT_PUT_TIMEOUT_MS` = 30 s); nothing is retried.
