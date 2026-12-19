@@ -1,10 +1,16 @@
 /**
- * Storage processor: writes a client's upload, then acks the client and the Master.
+ * Storage processor: stores uploads and replicas, sends replicas and answers.
  *
- * A node runs it next to its role through `CombinedProcessor`. The write is a
- * `writeBlob` output and its outcome a later `writeBlobResult` input, so nothing
- * is acked before the bytes are stored. A failed write is only logged: the
- * protocol has no packet that says an upload failed.
+ * A node runs it next to its role through `CombinedProcessor`. Reads and
+ * writes are `readBlob` and `writeBlob` outputs and their outcomes later
+ * `readBlobResult` and `writeBlobResult` inputs, so nothing is acked before
+ * the bytes are stored. A failed read or write is only logged: the protocol
+ * has no packet that says one failed.
+ *
+ * On the holder side a `RequestSendReplica` asks for a read, and a successful
+ * read is sent to the target as `SendReplica`, not back to the Master. On the
+ * target side a `SendReplica` asks for a write of exactly the received bytes,
+ * and a successful write is acknowledged to the Master with `SendReplicaAck`.
  *
  * Frames it does not own, including undecodable ones, produce no output; the
  * role processor sees the same frame and logs it once.
@@ -14,26 +20,48 @@ import { decode, encode } from "../protocol/codec.js";
 import {
   createClientRequestAck,
   createClientUploadAck,
+  createSendReplica,
+  createSendReplicaAck,
   PacketId,
   type ClientUploadPacket,
+  type RequestSendReplicaPacket,
+  type SendReplicaPacket,
 } from "../protocol/packets.js";
 import type { NodeAddress } from "../types.js";
 import type { FrameInput } from "./frame.js";
 import type { Input, Output, Processor } from "./processor.js";
 
-/** Who to answer once a write settles. */
+/** Who to answer once an upload's write settles. */
 interface PendingUpload {
+  readonly kind: "upload";
   readonly client: NodeAddress;
   readonly name: string;
 }
 
-type WriteResultInput = Extract<Input, { readonly kind: "writeBlobResult" }>;
+/** Who to answer once a replica's write settles; the Master comes from `master()`. */
+interface PendingReplica {
+  readonly kind: "replica";
+  readonly name: string;
+}
 
-/** Stores uploads and acknowledges each one after its write succeeds. */
+type PendingWrite = PendingUpload | PendingReplica;
+
+/** Where to send the bytes once a read settles. */
+interface PendingRead {
+  readonly target: NodeAddress;
+  readonly name: string;
+}
+
+type WriteResultInput = Extract<Input, { readonly kind: "writeBlobResult" }>;
+type ReadResultInput = Extract<Input, { readonly kind: "readBlobResult" }>;
+
+/** Stores uploads and replicas and acknowledges each one after its write succeeds. */
 export class StorageProcessor implements Processor {
   private port: number | null = null;
   private nextWriteId = 1;
-  private readonly pending = new Map<number, PendingUpload>();
+  private nextReadId = 1;
+  private readonly pending = new Map<number, PendingWrite>();
+  private readonly reads = new Map<number, PendingRead>();
 
   /**
    * @param master Returns the Master to report stored files to, or `null` while unknown.
@@ -41,7 +69,7 @@ export class StorageProcessor implements Processor {
    */
   constructor(private readonly master: () => NodeAddress | null) {}
 
-  /** Start a write on `ClientUpload`, and answer for it on its `writeBlobResult`. */
+  /** Start reads and writes on frames, and answer for each on its result input. */
   handle(input: Input): Output[] {
     switch (input.kind) {
       case "started":
@@ -51,6 +79,8 @@ export class StorageProcessor implements Processor {
         return this.onFrame(input);
       case "writeBlobResult":
         return this.onWriteResult(input);
+      case "readBlobResult":
+        return this.onReadResult(input);
       default:
         return [];
     }
@@ -61,25 +91,83 @@ export class StorageProcessor implements Processor {
     return null;
   }
 
+  /** Route the frames storage owns: client uploads and the two replica transfers. */
   private onFrame(input: FrameInput): Output[] {
     const result = decode(input.bytes);
-    if (!result.ok || result.value.id !== PacketId.ClientUpload) return [];
-    return this.onClientUpload(result.value, input.peer);
+    if (!result.ok) return [];
+    switch (result.value.id) {
+      case PacketId.ClientUpload:
+        return this.onClientUpload(result.value, input.peer);
+      case PacketId.RequestSendReplica:
+        return this.onRequestSendReplica(result.value);
+      case PacketId.SendReplica:
+        return this.onSendReplica(result.value);
+      default:
+        return [];
+    }
   }
 
   /** Remember who sent the upload, at its listening port, and ask for the write. */
   private onClientUpload(packet: ClientUploadPacket, peer: NodeAddress): Output[] {
     const writeId = this.nextWriteId++;
-    this.pending.set(writeId, { client: { ip: peer.ip, port: packet.port }, name: packet.name });
+    this.pending.set(writeId, {
+      kind: "upload",
+      client: { ip: peer.ip, port: packet.port },
+      name: packet.name,
+    });
     return [{ kind: "writeBlob", writeId, name: packet.name, data: packet.data }];
   }
 
-  /** Ack a stored upload to the client and the Master; a `writeId` it did not issue is ignored. */
-  private onWriteResult(input: WriteResultInput): Output[] {
-    const upload = this.pending.get(input.writeId);
-    if (upload === undefined || this.port === null) return [];
-    this.pending.delete(input.writeId);
+  /** Ask for the local copy, remembering where its bytes go once read. */
+  private onRequestSendReplica(packet: RequestSendReplicaPacket): Output[] {
+    const readId = this.nextReadId++;
+    this.reads.set(readId, { target: packet.target, name: packet.name });
+    return [{ kind: "readBlob", readId, name: packet.name }];
+  }
 
+  /** Send the bytes to the request's target; a failed read is only logged. */
+  private onReadResult(input: ReadResultInput): Output[] {
+    const read = this.reads.get(input.readId);
+    if (read === undefined) return [];
+    this.reads.delete(input.readId);
+
+    const { target, name } = read;
+    if (!input.ok || input.data === undefined) {
+      return [
+        {
+          kind: "log",
+          level: "error",
+          message: "storage failed to read blob for replica",
+          meta: { name, target, error: input.error },
+        },
+      ];
+    }
+    return [
+      { kind: "send", to: target, bytes: encode(createSendReplica(name, input.data)) },
+      { kind: "log", level: "debug", message: "storage sent replica", meta: { name, target } },
+    ];
+  }
+
+  /** Write exactly the bytes a holder sent, and remember the write as a replica. */
+  private onSendReplica(packet: SendReplicaPacket): Output[] {
+    const writeId = this.nextWriteId++;
+    this.pending.set(writeId, { kind: "replica", name: packet.name });
+    return [{ kind: "writeBlob", writeId, name: packet.name, data: packet.data }];
+  }
+
+  /** Answer a settled write: uploads ack the client and Master, replicas only the Master. */
+  private onWriteResult(input: WriteResultInput): Output[] {
+    const write = this.pending.get(input.writeId);
+    if (write === undefined) return [];
+    this.pending.delete(input.writeId);
+    return write.kind === "upload"
+      ? this.onUploadResult(write, input)
+      : this.onReplicaResult(write, input);
+  }
+
+  /** Ack a stored upload to the client and the Master; a failed write logs an error. */
+  private onUploadResult(upload: PendingUpload, input: WriteResultInput): Output[] {
+    if (this.port === null) return [];
     const { client, name } = upload;
     if (!input.ok) {
       return [
@@ -109,6 +197,36 @@ export class StorageProcessor implements Processor {
       clientAck,
       { kind: "send", to: master, bytes: encode(createClientRequestAck("write", this.port, name)) },
       { kind: "log", level: "info", message: "storage stored upload", meta: { name, client } },
+    ];
+  }
+
+  /** Ack a stored replica to the Master only; a failed write or missing Master logs instead. */
+  private onReplicaResult(replica: PendingReplica, input: WriteResultInput): Output[] {
+    const { name } = replica;
+    if (!input.ok) {
+      return [
+        {
+          kind: "log",
+          level: "error",
+          message: "storage failed to write replica",
+          meta: { name, error: input.error },
+        },
+      ];
+    }
+    const master = this.master();
+    if (master === null) {
+      return [
+        {
+          kind: "log",
+          level: "warn",
+          message: "storage stored replica but knows no master",
+          meta: { name },
+        },
+      ];
+    }
+    return [
+      { kind: "send", to: master, bytes: encode(createSendReplicaAck(name)) },
+      { kind: "log", level: "info", message: "storage stored replica", meta: { name } },
     ];
   }
 }
