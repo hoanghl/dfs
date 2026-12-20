@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 — 2026-12-20
 
+- End-to-end replication test on the memory network (`test/replication.test.ts`): two Data nodes both store the bytes and the catalog names both; one Data node keeps one copy; a holder that cannot read still acks the put and logs an error; with three Data nodes the second file goes first to the node the first file skipped. README status is M1.4.
 - `Catalog`: each name keeps an ordered replica set. `record` adds a holder once, `holders` returns the recorded holders (a copy, `[]` when unknown) and replaces `holder`; load counts every holder. `place` still prefers an existing holder that is a candidate, and `replicaTarget` picks the least-loaded candidate that is not a holder, ties to candidate order, `null` when every candidate holds it. `MasterProcessor` records a Data member's write ack and asks it to send `RequestSendReplica` to `replicaTarget` until a file has `copies` holders (default and only supported values: `1` or `2`, via `MasterOptions.copies`). It matches `SendReplicaAck` by name and frame peer IP, records the pending target and clears pending; duplicate `ClientRequestAck` while pending, unknown names and wrong-IP or no-pending acks log and change nothing.
 - `readBlob` output and `readBlobResult` input: a processor asks `NodeDriver` to read one blob through the optional `BlobStore` without awaiting, and gets `{ readId, ok, data?, error? }` back on a later input; with no store the read fails instead of throwing.
 - `StorageProcessor` handles replication: `RequestSendReplica` reads the holder's copy and sends `SendReplica` with its bytes to the target; `SendReplica` writes exactly the received bytes and acks the Master with `SendReplicaAck`. A failed read or write logs an error and sends nothing; a stored replica with no Master known logs a warning.
