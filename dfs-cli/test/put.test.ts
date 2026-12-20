@@ -1,7 +1,8 @@
 /** `dfs put` end to end: real processors, `NodeDriver` and TCP on loopback. */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -131,5 +132,58 @@ describe("dfs put", () => {
 
     expect(code).toBe(1);
     expect(err.join("\n")).toContain("no data node");
+  });
+
+  test("P6 two Data nodes on 127.0.0.1 both hold the source bytes", async () => {
+    const root = await tempRoot();
+    const bytes = Uint8Array.from({ length: 4096 }, (_, index) => (index * 37) % 256);
+    const source = join(root, "source.bin");
+    const firstDir = join(root, "store-a");
+    const secondDir = join(root, "store-b");
+    await writeFile(source, bytes);
+
+    const dns = start("--role", "dns", "--port", "0");
+    const at = `127.0.0.1:${await dns.port()}`;
+    const master = start("--role", "master", "--dns", at, "--port", "0");
+    const first = start("--role", "data", "--dns", at, "--ip", "127.0.0.1", "--port", "0", "--data-dir", firstDir);
+    const second = start("--role", "data", "--dns", at, "--ip", "127.0.0.1", "--port", "0", "--data-dir", secondDir);
+    const firstPort = await first.port();
+    const secondPort = await second.port();
+    await waitFor(() => master.logged('master recorded member {"address":{"ip":"127.0.0.1","port":' + firstPort));
+    await waitFor(() => master.logged('master recorded member {"address":{"ip":"127.0.0.1","port":' + secondPort));
+
+    const { io, out, err } = capture();
+    expect(await run(["put", source, "--dns", at, "--host", "127.0.0.1"], io)).toBe(0);
+
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatch(new RegExp(`^dfs put: stored source\\.bin \\(${bytes.length} bytes\\) on 127\\.0\\.0\\.1:(?:${firstPort}|${secondPort})$`));
+    expect(err.join("\n")).not.toContain("WARN");
+    // The replica lands after `put` resolves, so wait for the second copy.
+    await waitFor(() => existsSync(join(firstDir, "source.bin")) && existsSync(join(secondDir, "source.bin")));
+    expect(Array.from(await readFile(join(firstDir, "source.bin")))).toEqual([...bytes]);
+    expect(Array.from(await readFile(join(secondDir, "source.bin")))).toEqual([...bytes]);
+  });
+
+  test("P7 one Data node stores the file in its own directory only", async () => {
+    const root = await tempRoot();
+    const bytes = Uint8Array.from({ length: 1024 }, (_, index) => (index * 13) % 256);
+    const source = join(root, "source.bin");
+    const dataDir = join(root, "store");
+    await writeFile(source, bytes);
+
+    const dns = start("--role", "dns", "--port", "0");
+    const at = `127.0.0.1:${await dns.port()}`;
+    const master = start("--role", "master", "--dns", at, "--port", "0");
+    const data = start("--role", "data", "--dns", at, "--ip", "127.0.0.1", "--port", "0", "--data-dir", dataDir);
+    const dataPort = await data.port();
+    await waitFor(() => master.logged('master recorded member {"address":{"ip":"127.0.0.1","port":' + dataPort));
+
+    const { io, out, err } = capture();
+    expect(await run(["put", source, "--dns", at, "--host", "127.0.0.1"], io)).toBe(0);
+
+    expect(out).toEqual([`dfs put: stored source.bin (${bytes.length} bytes) on 127.0.0.1:${dataPort}`]);
+    expect(err.join("\n")).not.toContain("WARN");
+    expect(Array.from(await readFile(join(dataDir, "source.bin")))).toEqual([...bytes]);
+    expect(await readdir(dataDir)).toEqual(["source.bin"]);
   });
 });
