@@ -7,3 +7,4 @@
 - `dfs-core` 0.1.2, adding `dfs put` and the Data node file store.
 - `dfs serve --role data --data-dir <dir>` (default `./data`): Data runs `DataProcessor` + `StorageProcessor`, and uploads land as flat files under the directory. Writes go to a temp file and are renamed into place; names that are absolute or escape the directory are refused.
 - `dfs put <path> --dns <ip:port>`: stores one file and prints `dfs put: stored <name> (<n> bytes) on <ip:port>`. The name defaults to the path's base name; a file over the 64 MiB frame cap is rejected before anything is sent; exit codes are 0 stored, 1 failed, 2 usage error.
+- `dfs-core` 0.1.3, adding replication over real TCP: after `dfs put`, the Master copies the file to a second Data node; with one Data node no copy is made.

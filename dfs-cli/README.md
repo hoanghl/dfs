@@ -18,7 +18,14 @@ dfs serve --role master --dns 127.0.0.1:7889
 dfs serve --role data   --dns 127.0.0.1:7889 --ip 127.0.0.1 --port 7890 --data-dir ./data
 ```
 
+To run two Data nodes on the same host, give the second one its own port and directory:
+
+```bash
+dfs serve --role data --dns 127.0.0.1:7889 --ip 127.0.0.1 --port 7891 --data-dir ./data-2
+```
+
 - **Start DNS first.** A Master or Data node that cannot reach DNS logs `send failed` and does not try again; restart it. A Data node started before the Master does keep asking.
+- **A write is replicated once.** After a Data node stores an upload, the Master copies it to a second Data node, so both `--data-dir`s hold the file. With only one Data node, no copy is made.
 - **The Data node stores uploads under `--data-dir`** (default `./data`). It creates the directory on the first write and keeps files flat under it. That is where a stored file ends up.
 - **A failed send is not retried.** Data logs `data notified master` before the send settles, so a reachable DNS that names an unreachable Master leaves `send failed` beside that success line until you restart the Data node.
 - **Across machines**, give `--dns` the DNS host's LAN IP, even to a Master on that host: DNS records the Master's address from the connection, and `127.0.0.1` is useless to other machines.
