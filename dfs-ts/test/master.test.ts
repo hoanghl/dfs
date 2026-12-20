@@ -14,7 +14,9 @@ import {
   createHeartbeatAck,
   createNotify,
   createRequestFromClient,
+  createRequestSendReplica,
   createResponseNodeIp,
+  createSendReplicaAck,
   type Packet,
 } from "../src/protocol/packets.ts";
 import type { NodeAddress } from "../src/types.ts";
@@ -272,12 +274,30 @@ describe("MasterProcessor uploads", () => {
   const CLIENT: NodeAddress = { ip: "10.0.0.9", port: 7005 };
   /** The socket peer of a client: same ip, ephemeral port. */
   const CLIENT_SOCKET: NodeAddress = { ip: CLIENT.ip, port: 61_000 };
+  /** The socket peer of a Data node delivering an ack: its IP and an ephemeral port. */
+  const socketOf = (address: NodeAddress): NodeAddress => ({ ip: address.ip, port: 61_000 });
+  const DATA3: NodeAddress = { ip: "10.0.0.10", port: 7007 };
+
+  type Outputs = ReturnType<MasterProcessor["handle"]>;
+  const decodedSends = (outputs: Outputs) =>
+    outputs.flatMap((output) => {
+      if (output.kind !== "send") return [];
+      const decoded = decode(output.bytes);
+      if (!decoded.ok) throw new Error("send output does not decode");
+      return [{ to: output.to, packet: decoded.value }];
+    });
+  const logs = (outputs: Outputs) =>
+    outputs.flatMap((output) => (output.kind === "log" ? [output] : []));
 
   /** Master with a peer Master and, unless told otherwise, two Data members. */
-  function joined(dataNodes: readonly NodeAddress[] = [DATA, DATA2]) {
+  function joined(dataNodes: readonly NodeAddress[] = [DATA, DATA2], copies?: number) {
     const cluster = new Cluster();
     const catalog = new Catalog();
-    const master = new MasterProcessor(DNS, cluster, { catalog });
+    const master = new MasterProcessor(
+      DNS,
+      cluster,
+      copies === undefined ? { catalog } : { catalog, copies },
+    );
     cluster.upsert(PEER_MASTER, "master", NOW);
     for (const address of dataNodes) cluster.upsert(address, "data", NOW);
     const frame = (packet: Packet, peer: NodeAddress) =>
@@ -289,7 +309,11 @@ describe("MasterProcessor uploads", () => {
       to: CLIENT,
       bytes: encode(createResponseNodeIp(node)),
     });
-    return { catalog, frame, write, reply };
+    const ack = (holder: NodeAddress, name: string) =>
+      frame(createClientRequestAck("write", holder.port, name), socketOf(holder));
+    const replicaAck = (name: string, from: NodeAddress = DATA2) =>
+      frame(createSendReplicaAck(name), socketOf(from));
+    return { catalog, frame, write, reply, ack, replicaAck };
   }
 
   test("U1 a write request is answered on the client's payload port with a Data member", () => {
@@ -313,15 +337,11 @@ describe("MasterProcessor uploads", () => {
   });
 
   test("U3 an ack from a Data member records the file and shifts the next placement", () => {
-    const { catalog, frame, write, reply } = joined();
+    const { catalog, write, reply, ack } = joined();
 
-    const outputs = frame(createClientRequestAck("write", DATA.port, "a.txt"), {
-      ip: DATA.ip,
-      port: 61_000,
-    });
+    ack(DATA, "a.txt");
 
-    expect(catalog.holder("a.txt")).toEqual(DATA);
-    expect(outputs).toMatchObject([{ kind: "log", level: "info", message: "master recorded file" }]);
+    expect(catalog.holders("a.txt")).toEqual([DATA]);
     expect(write("b.txt")[0]).toEqual(reply(DATA2));
     expect(write("a.txt")[0]).toEqual(reply(DATA));
   });
@@ -335,7 +355,7 @@ describe("MasterProcessor uploads", () => {
       frame(createClientRequestAck("read", DATA.port, "a.txt"), DATA),
     ];
 
-    expect(catalog.holder("a.txt")).toBeUndefined();
+    expect(catalog.holders("a.txt")).toEqual([]);
     for (const outputs of ignored) {
       expect(outputs).toMatchObject([
         { kind: "log", level: "warn", message: "master ignored client request ack" },
@@ -367,6 +387,130 @@ describe("MasterProcessor uploads", () => {
     });
 
     expect(sent).toEqual({ kind: "send", to: CLIENT, bytes: encode(createResponseNodeIp(DATA2)) });
+  });
+
+  test("R12 ack from A records A and asks A to send a replica to B at A's advertised port", () => {
+    const { catalog, ack } = joined();
+
+    const outputs = ack(DATA, "a.txt");
+
+    expect(catalog.holders("a.txt")).toEqual([DATA]);
+    expect(decodedSends(outputs)).toEqual([
+      { to: DATA, packet: createRequestSendReplica(DATA2, "a.txt") },
+    ]);
+    expect(logs(outputs)).toContainEqual(
+      expect.objectContaining({ level: "info", message: "master recorded file" }),
+    );
+  });
+
+  test("R13 with only one Data member the file is recorded and nothing is sent", () => {
+    const { catalog, ack } = joined([DATA]);
+
+    const outputs = ack(DATA, "a.txt");
+
+    expect(catalog.holders("a.txt")).toEqual([DATA]);
+    expect(decodedSends(outputs)).toEqual([]);
+    expect(logs(outputs)).toContainEqual(
+      expect.objectContaining({ level: "info", message: "master recorded file" }),
+    );
+  });
+
+  test("R14 SendReplicaAck from B's IP records the pending target and clears pending", () => {
+    const { catalog, ack, replicaAck } = joined();
+    ack(DATA, "a.txt");
+
+    const outputs = replicaAck("a.txt");
+
+    expect(catalog.holders("a.txt")).toEqual([DATA, DATA2]);
+    expect(logs(outputs)).toContainEqual(
+      expect.objectContaining({ level: "info", message: "master recorded replica" }),
+    );
+    // Pending is cleared: another ack from B has nothing to match.
+    expect(replicaAck("a.txt")).toMatchObject([
+      { kind: "log", level: "warn", message: "master ignored send replica ack" },
+    ]);
+    expect(catalog.holders("a.txt")).toEqual([DATA, DATA2]);
+  });
+
+  test("R15 SendReplicaAck with no pending, or from another IP, warns and leaves catalog unchanged", () => {
+    const { catalog, frame, ack, replicaAck } = joined();
+
+    expect(replicaAck("a.txt")).toMatchObject([
+      { kind: "log", level: "warn", message: "master ignored send replica ack" },
+    ]);
+    expect(catalog.holders("a.txt")).toEqual([]);
+
+    ack(DATA, "b.txt");
+    const wrongIp = frame(createSendReplicaAck("b.txt"), socketOf(STRANGER));
+    expect(wrongIp).toMatchObject([
+      { kind: "log", level: "warn", message: "master ignored send replica ack" },
+    ]);
+    expect(catalog.holders("b.txt")).toEqual([DATA]);
+
+    // The wrong-IP ack kept the pending target, so B's real ack still records it.
+    replicaAck("b.txt");
+    expect(catalog.holders("b.txt")).toEqual([DATA, DATA2]);
+  });
+
+  test("R16 an ack when N holders are already recorded sends nothing", () => {
+    const { catalog, ack, replicaAck } = joined();
+    ack(DATA, "a.txt");
+    replicaAck("a.txt");
+
+    const outputs = ack(DATA, "a.txt");
+
+    expect(decodedSends(outputs)).toEqual([]);
+    expect(catalog.holders("a.txt")).toEqual([DATA, DATA2]);
+    expect(logs(outputs)).toContainEqual(
+      expect.objectContaining({ level: "info", message: "master recorded file" }),
+    );
+  });
+
+  test("R17 after a replicated write on A and B the next upload goes to C", () => {
+    const { write, reply, ack, replicaAck } = joined([DATA, DATA2, DATA3]);
+    ack(DATA, "a.txt");
+    replicaAck("a.txt");
+
+    expect(write("b.txt")[0]).toEqual(reply(DATA3));
+  });
+
+  test("R18 a peer Master is never a replica target", () => {
+    const { catalog, ack } = joined([DATA]);
+
+    const outputs = ack(DATA, "a.txt");
+
+    expect(decodedSends(outputs)).toEqual([]);
+    expect(catalog.holders("a.txt")).toEqual([DATA]);
+  });
+
+  test("R19 duplicate ClientRequestAck while pending warns and changes nothing", () => {
+    const { catalog, ack, replicaAck } = joined();
+    ack(DATA, "a.txt");
+
+    const duplicate = ack(DATA, "a.txt");
+
+    expect(decodedSends(duplicate)).toEqual([]);
+    expect(duplicate).toMatchObject([
+      { kind: "log", level: "warn", message: "master ignored duplicate client request ack" },
+    ]);
+    expect(catalog.holders("a.txt")).toEqual([DATA]);
+
+    // The pending entry was not overwritten or cleared.
+    replicaAck("a.txt");
+    expect(catalog.holders("a.txt")).toEqual([DATA, DATA2]);
+  });
+
+  test("copies is configurable: 1 records the file without a replica request", () => {
+    const { catalog, ack } = joined([DATA, DATA2], 1);
+
+    const outputs = ack(DATA, "a.txt");
+
+    expect(catalog.holders("a.txt")).toEqual([DATA]);
+    expect(decodedSends(outputs)).toEqual([]);
+  });
+
+  test.each([0, 3, 1.5])("copies %p is rejected", (copies) => {
+    expect(() => new MasterProcessor(DNS, new Cluster(), { copies })).toThrow(RangeError);
   });
 });
 
