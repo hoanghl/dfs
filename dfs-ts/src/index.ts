@@ -4,7 +4,8 @@
  * Only this module is exported by the package. It publishes the driver, the
  * three role processors of M1.1 (initialization), the Master and Data options
  * of M1.2 (heartbeat), `CombinedProcessor`, the `Catalog`, `StorageProcessor`
- * and `createClient` of M1.3 and the types they are built on.
+ * and `createClient` of M1.3, replica sets and Master-driven replication of
+ * M1.4 and the types they are built on.
  */
 
 export type { NodeAddress, NodeConfig, Role } from "./types.js";
@@ -19,7 +20,7 @@ export { CombinedProcessor } from "./core/combined.js";
 export { DataProcessor, DEFAULT_RETRY_MS } from "./core/data.js";
 export type { DataOptions } from "./core/data.js";
 export { DnsProcessor } from "./core/dns.js";
-export { DEFAULT_HEARTBEAT_MS, MasterProcessor } from "./core/master.js";
+export { DEFAULT_COPIES, DEFAULT_HEARTBEAT_MS, MasterProcessor } from "./core/master.js";
 export type { MasterOptions } from "./core/master.js";
 export type { Input, Output, Processor } from "./core/processor.js";
 export { StorageProcessor } from "./core/storage.js";

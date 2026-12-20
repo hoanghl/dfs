@@ -68,19 +68,22 @@ async function cluster(stores: readonly BlobStore[]) {
 }
 
 describe("Write end to end", () => {
-  test("W1 put stores the bytes on the least-loaded Data node and the Master records it", async () => {
+  test("W1 put stores the bytes on the least-loaded Data node and replicates them", async () => {
     const stores = [createMemoryBlobStore(), createMemoryBlobStore()] as const;
     const { catalog, client, open, stop } = await cluster(stores);
 
     await client.put("a.txt", BYTES);
     expect(await stores[0].read("a.txt")).toEqual(BYTES);
     await settle();
-    expect(catalog.holder("a.txt")).toEqual(DATA_1);
+    expect(await stores[1].read("a.txt")).toEqual(BYTES);
+    expect(catalog.holders("a.txt")).toEqual([DATA_1, DATA_2]);
 
+    // Both nodes now hold one replica, so the tie goes to the first candidate.
     await client.put("b.txt", BYTES);
-    expect(await stores[1].read("b.txt")).toEqual(BYTES);
+    expect(await stores[0].read("b.txt")).toEqual(BYTES);
     await settle();
-    expect(catalog.holder("b.txt")).toEqual(DATA_2);
+    expect(await stores[1].read("b.txt")).toEqual(BYTES);
+    expect(catalog.holders("b.txt")).toEqual([DATA_1, DATA_2]);
 
     // Overlapping puts listen on their own ports, so neither takes the other's replies.
     await Promise.all([client.put("c.txt", BYTES), client.put("d.txt", BYTES)]);
@@ -98,7 +101,7 @@ describe("Write end to end", () => {
     clock.advance(DEFAULT_PUT_TIMEOUT_MS);
 
     expect(await failure).toBe('put "a.txt" failed: no reply from 10.0.0.5:7001 within 30000 ms');
-    expect(catalog.holder("a.txt")).toBeUndefined();
+    expect(catalog.holders("a.txt")).toEqual([]);
     await stop();
   });
 
