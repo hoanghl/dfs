@@ -32,6 +32,7 @@ import {
   createClientRequestAck,
   createClientUpload,
   createClientUploadAck,
+  createDataNodeSendData,
   createHeartbeat,
   createHeartbeatAck,
   createNotify,
@@ -50,7 +51,7 @@ import {
 /** Bytes before the payload: `packetId` + `payloadSize`. */
 export const FRAME_HEADER_SIZE = 5;
 
-/** `|`, the byte `ClientUpload` and `SendReplica` separate the filename from the data with. */
+/** `|`, the byte the name-and-data packets separate the filename from the data with. */
 const SEPARATOR_CODE = 0x7c;
 
 /** Minimal result type, so protocol failures stay values instead of throws. */
@@ -73,7 +74,7 @@ export type ProtocolErrorCode =
   | "invalid_action"
   /** A file name the shared rule rejects: length, separator, control or UTF-8. */
   | "invalid_filename"
-  /** `ClientUpload` or `SendReplica` has no `||` between its filename and its data. */
+  /** A name-and-data packet has no `||` between its filename and its data. */
   | "missing_separator"
   /** Packet id this milestone does not handle (including `Default`, 0). */
   | "unknown_packet";
@@ -164,6 +165,18 @@ function encodePayload(packet: Packet): Uint8Array {
       payload[2 + name.length] = SEPARATOR_CODE;
       payload[3 + name.length] = SEPARATOR_CODE;
       payload.set(packet.data, 4 + name.length);
+      return payload;
+    }
+    case PacketId.DataNodeSendData: {
+      if (packet.data.length === 0) {
+        throw new RangeError("DataNodeSendData needs at least one byte of data");
+      }
+      const name = encodeName(packet.name);
+      const payload = new Uint8Array(2 + name.length + packet.data.length);
+      payload.set(name, 0);
+      payload[name.length] = SEPARATOR_CODE;
+      payload[name.length + 1] = SEPARATOR_CODE;
+      payload.set(packet.data, 2 + name.length);
       return payload;
     }
     case PacketId.ClientRequestAck: {
@@ -327,6 +340,10 @@ export function decode(frame: Uint8Array): Result<Packet, ProtocolError> {
       return decodeClientUpload(packetId, frame, payloadSize);
     }
 
+    case PacketId.DataNodeSendData: {
+      return decodeDataNodeSendData(packetId, frame, payloadSize);
+    }
+
     case PacketId.RequestSendReplica: {
       if (payloadSize < 7) {
         return tooShort("RequestSendReplica", packetId, 7, payloadSize);
@@ -481,6 +498,25 @@ function decodeClientUpload(
       fields.value.data,
     ),
   );
+}
+
+/** Decode `name + '||' + data`, with the same rules as `ClientUpload`. */
+function decodeDataNodeSendData(
+  packetId: number,
+  frame: Uint8Array,
+  payloadSize: number,
+): Result<Packet, ProtocolError> {
+  const fields = decodeSeparatedPayload(
+    "DataNodeSendData",
+    packetId,
+    frame,
+    payloadSize,
+    0,
+  );
+  if (!fields.ok) {
+    return fields;
+  }
+  return ok(createDataNodeSendData(fields.value.name, fields.value.data));
 }
 
 /** Decode `name + '||' + data`, with the same rules as `ClientUpload`. */
