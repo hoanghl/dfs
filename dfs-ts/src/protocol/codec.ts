@@ -168,16 +168,7 @@ function encodePayload(packet: Packet): Uint8Array {
       return payload;
     }
     case PacketId.DataNodeSendData: {
-      if (packet.data.length === 0) {
-        throw new RangeError("DataNodeSendData needs at least one byte of data");
-      }
-      const name = encodeName(packet.name);
-      const payload = new Uint8Array(2 + name.length + packet.data.length);
-      payload.set(name, 0);
-      payload[name.length] = SEPARATOR_CODE;
-      payload[name.length + 1] = SEPARATOR_CODE;
-      payload.set(packet.data, 2 + name.length);
-      return payload;
+      return encodeNameAndData("DataNodeSendData", packet.name, packet.data);
     }
     case PacketId.ClientRequestAck: {
       return encodeActionPortName(packet.action, packet.port, packet.name);
@@ -200,16 +191,7 @@ function encodePayload(packet: Packet): Uint8Array {
       return payload;
     }
     case PacketId.SendReplica: {
-      if (packet.data.length === 0) {
-        throw new RangeError("SendReplica needs at least one byte of data");
-      }
-      const name = encodeName(packet.name);
-      const payload = new Uint8Array(2 + name.length + packet.data.length);
-      payload.set(name, 0);
-      payload[name.length] = SEPARATOR_CODE;
-      payload[name.length + 1] = SEPARATOR_CODE;
-      payload.set(packet.data, 2 + name.length);
-      return payload;
+      return encodeNameAndData("SendReplica", packet.name, packet.data);
     }
     case PacketId.SendReplicaAck: {
       return encodeName(packet.name);
@@ -223,6 +205,24 @@ function encodeName(name: string): Uint8Array {
     throw new RangeError(`Invalid file name: ${JSON.stringify(name)}`);
   }
   return utf8ToBytes(name);
+}
+
+/** Encode `name + '||' + data`, shared by `DataNodeSendData` and `SendReplica`. */
+function encodeNameAndData(
+  packetName: string,
+  name: string,
+  data: Uint8Array,
+): Uint8Array {
+  if (data.length === 0) {
+    throw new RangeError(`${packetName} needs at least one byte of data`);
+  }
+  const nameBytes = encodeName(name);
+  const payload = new Uint8Array(2 + nameBytes.length + data.length);
+  payload.set(nameBytes, 0);
+  payload[nameBytes.length] = SEPARATOR_CODE;
+  payload[nameBytes.length + 1] = SEPARATOR_CODE;
+  payload.set(data, 2 + nameBytes.length);
+  return payload;
 }
 
 /** `action` + `port` + `name`, the payload `RequestFromClient` and `ClientRequestAck` share. */
@@ -341,7 +341,13 @@ export function decode(frame: Uint8Array): Result<Packet, ProtocolError> {
     }
 
     case PacketId.DataNodeSendData: {
-      return decodeDataNodeSendData(packetId, frame, payloadSize);
+      return decodeNameAndData(
+        "DataNodeSendData",
+        packetId,
+        frame,
+        payloadSize,
+        createDataNodeSendData,
+      );
     }
 
     case PacketId.RequestSendReplica: {
@@ -364,7 +370,13 @@ export function decode(frame: Uint8Array): Result<Packet, ProtocolError> {
     }
 
     case PacketId.SendReplica: {
-      return decodeSendReplica(packetId, frame, payloadSize);
+      return decodeNameAndData(
+        "SendReplica",
+        packetId,
+        frame,
+        payloadSize,
+        createSendReplica,
+      );
     }
 
     case PacketId.SendReplicaAck: {
@@ -501,13 +513,15 @@ function decodeClientUpload(
 }
 
 /** Decode `name + '||' + data`, with the same rules as `ClientUpload`. */
-function decodeDataNodeSendData(
+function decodeNameAndData(
+  packetName: string,
   packetId: number,
   frame: Uint8Array,
   payloadSize: number,
+  create: (name: string, data: Uint8Array) => Packet,
 ): Result<Packet, ProtocolError> {
   const fields = decodeSeparatedPayload(
-    "DataNodeSendData",
+    packetName,
     packetId,
     frame,
     payloadSize,
@@ -516,26 +530,7 @@ function decodeDataNodeSendData(
   if (!fields.ok) {
     return fields;
   }
-  return ok(createDataNodeSendData(fields.value.name, fields.value.data));
-}
-
-/** Decode `name + '||' + data`, with the same rules as `ClientUpload`. */
-function decodeSendReplica(
-  packetId: number,
-  frame: Uint8Array,
-  payloadSize: number,
-): Result<Packet, ProtocolError> {
-  const fields = decodeSeparatedPayload(
-    "SendReplica",
-    packetId,
-    frame,
-    payloadSize,
-    0,
-  );
-  if (!fields.ok) {
-    return fields;
-  }
-  return ok(createSendReplica(fields.value.name, fields.value.data));
+  return ok(create(fields.value.name, fields.value.data));
 }
 
 interface SeparatedPayload {
