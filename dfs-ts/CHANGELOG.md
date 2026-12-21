@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Codec for `DataNodeSendData` (11): encodes and decodes `name||bytes` with the shared `||` scan. Encoding rejects empty data or a bad file name with `RangeError`; a short payload, bad UTF-8 or missing separator returns a `ProtocolError` value, and `data` is a view into the decoded frame.
+
 ## 0.1.3 — 2026-12-20
 
 - End-to-end replication test on the memory network (`test/replication.test.ts`): two Data nodes both store the bytes and the catalog names both; one Data node keeps one copy; a holder that cannot read still acks the put and logs an error; with three Data nodes the second file goes first to the node the first file skipped. README status is M1.4.

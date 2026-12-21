@@ -14,6 +14,7 @@ import {
   createClientRequestAck,
   createClientUpload,
   createClientUploadAck,
+  createDataNodeSendData,
   createHeartbeat,
   createHeartbeatAck,
   createNotify,
@@ -290,7 +291,7 @@ describe("C8 unknown role byte", () => {
 
 describe("C9 unknown packet id", () => {
   test("ids this milestone does not handle", () => {
-    for (const packetId of [0, 11, 13, 14, 17, 18, 255]) {
+    for (const packetId of [0, 13, 14, 17, 18, 255]) {
       const error = expectError(
         frameOf(packetId, []),
         "unknown_packet",
@@ -630,5 +631,93 @@ describe("C29 bad names in the replication packets", () => {
         expectError(frame, "invalid_filename");
       }
     }
+  });
+});
+
+describe("C31 DataNodeSendData golden bytes", () => {
+  test("golden bytes for a.txt, hi", () => {
+    expectGolden(
+      createDataNodeSendData("a.txt", Uint8Array.from(asciiBytes("hi"))),
+      "0B 00 00 00 09 61 2E 74 78 74 7C 7C 68 69",
+    );
+  });
+
+  test("data containing || round-trips, splitting at the first ||", () => {
+    const packet = createDataNodeSendData(
+      "a.txt",
+      Uint8Array.from(asciiBytes("a||b||c")),
+    );
+    expect(expectOk(decode(encode(packet)))).toEqual(packet);
+  });
+});
+
+describe("C32 DataNodeSendData separator and size errors", () => {
+  test("empty payload, no separator and lone trailing | are missing_separator", () => {
+    expectError(frameOf(PacketId.DataNodeSendData, []), "missing_separator");
+    expectError(
+      frameOf(PacketId.DataNodeSendData, asciiBytes("a.txt")),
+      "missing_separator",
+    );
+    expectError(
+      frameOf(PacketId.DataNodeSendData, [...asciiBytes("a.txt"), 0x7c]),
+      "missing_separator",
+    );
+  });
+
+  test("nothing after || is invalid_payload_size", () => {
+    expectError(
+      frameOf(PacketId.DataNodeSendData, [...asciiBytes("a.txt"), 0x7c, 0x7c]),
+      "invalid_payload_size",
+    );
+  });
+});
+
+describe("C33 bad names in DataNodeSendData", () => {
+  const badNames: [string, number[]][] = [
+    ["slash", asciiBytes("a/b")],
+    ["dot dot", asciiBytes("..")],
+    ["pipe", asciiBytes("a|b")],
+    ["invalid UTF-8", [0xc3, 0x28]],
+    ["256 bytes", new Array<number>(256).fill(0x61)],
+  ];
+
+  test("all reject them as invalid_filename", () => {
+    for (const [name, bytes] of badNames) {
+      expect([
+        name,
+        expectError(
+          frameOf(PacketId.DataNodeSendData, [...bytes, 0x7c, 0x7c, 0x68, 0x69]),
+          "invalid_filename",
+        ).packetId,
+      ]).toEqual([name, PacketId.DataNodeSendData]);
+    }
+  });
+});
+
+describe("C34 DataNodeSendData encode checks and view", () => {
+  test("encoding empty data or a bad name throws RangeError", () => {
+    expect(() =>
+      encode(createDataNodeSendData("a.txt", new Uint8Array(0))),
+    ).toThrow(RangeError);
+    expect(() =>
+      encode(createDataNodeSendData("a/b", Uint8Array.from(asciiBytes("hi")))),
+    ).toThrow(RangeError);
+  });
+
+  test("decoded data is a view into the frame, not a copy", () => {
+    const frame = fromHex("0B 00 00 00 09 61 2E 74 78 74 7C 7C 68 69");
+    const packet = expectOk(decode(frame));
+    if (packet.id !== PacketId.DataNodeSendData) {
+      throw new Error(`expected a DataNodeSendData, got id ${packet.id}`);
+    }
+    expect(packet.data.buffer).toBe(frame.buffer);
+    expect(packet.data.byteOffset).toBeGreaterThan(0);
+  });
+});
+
+describe("C35 DataNodeSendData id 11 is known", () => {
+  test("a malformed id 11 frame is not unknown_packet", () => {
+    const error = expectError(frameOf(PacketId.DataNodeSendData, []), "missing_separator");
+    expect(error.packetId).toBe(PacketId.DataNodeSendData);
   });
 });

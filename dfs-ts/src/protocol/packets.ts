@@ -1,6 +1,6 @@
 /**
- * Packets exchanged by the nodes (initialization, heartbeat, client writes and
- * replication), plus the wire codes they share.
+ * Packets exchanged by the nodes (initialization, heartbeat, client reads and
+ * writes, and replication), plus the wire codes they share.
  *
  * A packet is a plain value: no bytes, no I/O. Only `codec.ts` knows the frame
  * layout, and only the platform adapters see sockets.
@@ -9,7 +9,7 @@
 import type { NodeAddress, Role } from "../types.js";
 
 /**
- * Packet ids from the Rust `PacketId`. Only the M1.1 to M1.4 packets are
+ * Packet ids from the Rust `PacketId`. Only the M1.1 to M1.5 packets are
  * listed; the remaining ids arrive with the milestone that needs them.
  */
 export const PacketId = {
@@ -23,6 +23,7 @@ export const PacketId = {
   RequestFromClient: 8,
   ResponseNodeIp: 9,
   ClientUpload: 10,
+  DataNodeSendData: 11,
   ClientRequestAck: 12,
   Notify: 15,
   ClientUploadAck: 16,
@@ -121,6 +122,14 @@ export interface ClientUploadPacket {
   readonly data: Uint8Array;
 }
 
+/** Data → Client: the file bytes, after the data node split on `||`. */
+export interface DataNodeSendDataPacket {
+  readonly id: typeof PacketId.DataNodeSendData;
+  readonly name: string;
+  /** A `subarray` view of the decoded frame, not a copy. */
+  readonly data: Uint8Array;
+}
+
 /** Data → Master: "I finished this client's read or write". */
 export interface ClientRequestAckPacket {
   readonly id: typeof PacketId.ClientRequestAck;
@@ -171,6 +180,7 @@ export type Packet =
   | RequestFromClientPacket
   | ResponseNodeIpPacket
   | ClientUploadPacket
+  | DataNodeSendDataPacket
   | ClientRequestAckPacket
   | NotifyPacket
   | ClientUploadAckPacket
@@ -219,6 +229,14 @@ export function createClientUpload(
   data: Uint8Array,
 ): ClientUploadPacket {
   return { id: PacketId.ClientUpload, port, name, data };
+}
+
+/** Build a `DataNodeSendData` packet. */
+export function createDataNodeSendData(
+  name: string,
+  data: Uint8Array,
+): DataNodeSendDataPacket {
+  return { id: PacketId.DataNodeSendData, name, data };
 }
 
 /** Build a `ClientRequestAck` packet. */
