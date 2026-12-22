@@ -178,6 +178,16 @@ export class StorageProcessor implements Processor {
         },
       ];
     }
+    if (input.data.length === 0) {
+      return [
+        {
+          kind: "log",
+          level: "error",
+          message: "storage failed to read blob for replica",
+          meta: { name, target, error: "empty blob" },
+        },
+      ];
+    }
     return [
       { kind: "send", to: target, bytes: encode(createSendReplica(name, input.data)) },
       { kind: "log", level: "debug", message: "storage sent replica", meta: { name, target } },
@@ -197,19 +207,40 @@ export class StorageProcessor implements Processor {
         },
       ];
     }
+    if (input.data.length === 0) {
+      return [
+        {
+          kind: "log",
+          level: "error",
+          message: "storage failed to read blob for client",
+          meta: { name, client, error: "empty blob" },
+        },
+      ];
+    }
     const data: Output = {
       kind: "send",
       to: client,
       bytes: encode(createDataNodeSendData(name, input.data)),
     };
     const master = this.master();
-    if (master === null || this.port === null) {
+    if (master === null) {
       return [
         data,
         {
           kind: "log",
           level: "warn",
           message: "storage served read but knows no master",
+          meta: { name, client },
+        },
+      ];
+    }
+    if (this.port === null) {
+      return [
+        data,
+        {
+          kind: "log",
+          level: "warn",
+          message: "storage served read but has no listening port",
           meta: { name, client },
         },
       ];

@@ -220,6 +220,48 @@ describe("StorageProcessor", () => {
     ]);
   });
 
+  test("S16 an empty blob read logs an error instead of throwing for client and replica reads", () => {
+    const { readRequest, request, readOk } = setup();
+    const clientOutputs = readOk(readIdOf(readRequest("empty.txt")), new Uint8Array());
+    expect(sends(clientOutputs)).toEqual([]);
+    expect(logLevels(clientOutputs)).toEqual(["error"]);
+    expect(clientOutputs).toMatchObject([
+      { kind: "log", message: "storage failed to read blob for client", meta: { name: "empty.txt", error: "empty blob" } },
+    ]);
+
+    const replicaOutputs = readOk(readIdOf(request("empty-copy.txt")), new Uint8Array());
+    expect(sends(replicaOutputs)).toEqual([]);
+    expect(logLevels(replicaOutputs)).toEqual(["error"]);
+  });
+
+  test("S17 a known master with no started port still sends the data, warns about the port and does not ack", () => {
+    const storage = new StorageProcessor(() => MASTER);
+    const requestOutputs = storage.handle({
+      kind: "frame",
+      bytes: encode(createRequestFromClient("read", 9000, "notes.txt")),
+      peer: { ip: "10.0.0.9", port: 55_000 },
+      now: NOW,
+    });
+    const outputs = storage.handle({
+      kind: "readBlobResult",
+      readId: readIdOf(requestOutputs),
+      ok: true,
+      data: BYTES,
+      now: NOW,
+    });
+
+    expect(sends(outputs)).toEqual([
+      { to: { ip: "10.0.0.9", port: 9000 }, packet: createDataNodeSendData("notes.txt", BYTES) },
+    ]);
+    expect(logLevels(outputs)).toEqual(["warn"]);
+    expect(outputs).toContainEqual({
+      kind: "log",
+      level: "warn",
+      message: "storage served read but has no listening port",
+      meta: { name: "notes.txt", client: { ip: "10.0.0.9", port: 9000 } },
+    });
+  });
+
   test("R2–R3 RequestSendReplica asks for one read, and its result is sent to the target", () => {
     const { request, readOk } = setup();
 

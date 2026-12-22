@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `StorageProcessor` serves client reads: a read `RequestFromClient` asks for the local blob, then a successful read sends `DataNodeSendData` to the client's payload address and `ClientRequestAck(read)` to the Master. A failed read logs an error and sends nothing; with no Master known the data is still sent and a warning logged. Replica reads keep their `SendReplica` path.
+- `StorageProcessor` serves client reads: a read `RequestFromClient` asks for the local blob, then a successful read sends `DataNodeSendData` to the client's payload address and `ClientRequestAck(read)` to the Master. A failed or empty read logs an error instead of throwing and sends nothing; with no Master known the data is still sent and a warning logged. Replica reads keep their `SendReplica` path.
 - Codec for `DataNodeSendData` (11): encodes and decodes `name||bytes` with the shared `||` scan. Encoding rejects empty data or a bad file name with `RangeError`; a short payload, bad UTF-8 or missing separator returns a `ProtocolError` value, and `data` is a view into the decoded frame.
 
 ## 0.1.3 — 2026-12-20
