@@ -2,7 +2,7 @@
 
 Home of the DFS rewrite. The directory is `dfs-ts/`; the library is **`dfs-core`**, imported by `dfs-cli` and `xbutler-fe`. It is published to GitHub Packages as `@hoanghl/dfs-core`.
 
-Status: **M1.4** (replication). The wire codec, `NodeDriver`, the DNS, Master, Data and storage processors and `createClient` are in: a Data node joins the cluster through DNS and answers the Master's heartbeats, `client.put` stores a file on the Data node the Master picks, and the Master has a second Data node copy it. Reads come later; `dfs-cli` supplies the first Node TCP adapter.
+Status: **M1.5** (read). The wire codec, `NodeDriver`, the DNS, Master, Data and storage processors and `createClient` are in: a Data node joins the cluster through DNS and answers the Master's heartbeats, `client.put` stores a file on the Data node the Master picks, the Master has a second Data node copy it, and `client.get` reads a file from a recorded holder. `dfs-cli` supplies the first Node TCP adapter.
 
 ## Install
 
@@ -19,7 +19,7 @@ Apps, including `dfs-cli` in this repo, install the published package:
 3. Pin an exact version in the app's `package.json`. The `npm:` alias keeps `import … from "dfs-core"` unchanged:
 
    ```jsonc
-   "dependencies": { "dfs-core": "npm:@hoanghl/dfs-core@0.1.3" }
+   "dependencies": { "dfs-core": "npm:@hoanghl/dfs-core@0.1.4" }
    ```
 
 4. Export `GITHUB_PACKAGES_TOKEN` and run `bun install`. Cloud builds (EAS, CI) need it as a secret of the same name.
@@ -35,7 +35,15 @@ const client = createClient({ dns: { ip: "192.168.0.2", port: 7889 }, transport,
 await client.put("notes.txt", bytes);
 ```
 
-The Data node connects back to deliver the ack, so the client's machine must accept inbound connections.
+The Data node connects back to deliver the upload ack and read bytes, so the client's machine must accept inbound connections for both `put` and `get`.
+
+## Read a file
+
+```ts
+const bytes = await client.get("notes.txt");
+```
+
+`get` returns a fresh `Uint8Array` copy of the file bytes. A read right after `put` may miss until the Master records the write ack. `get` requires 0.1.4 nodes: 0.1.3 Masters ignore read requests, so it times out until they are upgraded.
 
 ## Release
 
@@ -73,7 +81,7 @@ dfs-ts/
 ├── tsconfig.json     strict, lib ES2022, types: [] (no Node globals)
 ├── src/
 │   ├── index.ts      the only public entry
-│   ├── client.ts     createClient: one call per write
+│   ├── client.ts     createClient: one call per read or write
 │   ├── types.ts      NodeAddress, Role, NodeConfig
 │   ├── protocol/     packets, codec, bytes: pure
 │   ├── core/         sans-IO processors (`handle(input) → outputs`); never imports `driver/`
