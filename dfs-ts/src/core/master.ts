@@ -1,6 +1,7 @@
 /**
  * Master processor: announces itself to DNS, records every node that notifies
- * it, heartbeats its Data members and places client uploads on them.
+ * it, heartbeats its Data members, places client uploads and routes client
+ * reads to recorded holders.
  *
  * The heartbeat timer is `nextDeadline()` plus a `timeout` input, so the
  * driver's injected clock runs it. A `HeartbeatAck` only refreshes a known
@@ -56,7 +57,7 @@ export interface MasterOptions {
   readonly copies?: number;
 }
 
-/** The Master role: joins through DNS on start, tracks and heartbeats members, and places uploads. */
+/** The Master role: joins through DNS on start, tracks and heartbeats members, places uploads and routes reads. */
 export class MasterProcessor implements Processor {
   private port: number | null = null;
   private nextHeartbeatAt: number | null = null;
