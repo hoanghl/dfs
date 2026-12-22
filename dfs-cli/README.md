@@ -1,6 +1,6 @@
 # `dfs-cli` — the `dfs` command
 
-Bun + TypeScript command-line interface for the DFS cluster. Status: `dfs serve` runs a DNS, Master or Data node, and `dfs put` stores one file through them.
+Bun + TypeScript command-line interface for the DFS cluster. Status: `dfs serve` runs a DNS, Master or Data node, `dfs put` stores one file through them and `dfs get` reads it back.
 
 ## `dfs serve`
 
@@ -54,6 +54,27 @@ dfs put ./photo.jpg --dns 127.0.0.1:7889
 - **`--timeout-ms` bounds each reply**, including the upload; it defaults to 30000. After a timeout the file may still have been stored.
 - Exit codes: `0` stored, `1` failed put or unreadable file, `2` usage error.
 
+## `dfs get`
+
+```text
+dfs get <name> --dns <ip:port> [--out <path>] [--host <ipv4>] [--port <n>] [--timeout-ms <n>] [--log-level <level>]
+```
+
+It reads one stored file from a running cluster and writes it to disk:
+
+```bash
+dfs get photo.jpg --dns 127.0.0.1:7889 --out ./copy.jpg
+# dfs get: read photo.jpg (48213 bytes) from 127.0.0.1:7890 to ./copy.jpg
+```
+
+- **`--out` defaults to the name**, so the file lands in the current directory. A file already there is replaced.
+- **Nothing is written when the read fails.** An unknown name fails with `master has no data node for the file`.
+- **A `get` right after a `put` can miss.** `put` returns before the Master records the file; run `get` again.
+- **The file comes back in one frame**, so anything `put` accepts can be read. `--host` and `--port` work as for `put`.
+- **`--timeout-ms` bounds each reply**, including the file; it defaults to 30000. A Data node that cannot read its copy sends nothing, so the read times out.
+- **Every node must run `dfs-core` 0.1.4 or later.** An older Master ignores read requests, so restart nodes that are already running.
+- Exit codes: `0` read, `1` failed get or unwritable output, `2` usage error.
+
 ## Install
 
 `dfs-core` comes from GitHub Packages, which asks for a token with the `read:packages` scope. With `GITHUB_PACKAGES_TOKEN` in the repo root's `.env`:
@@ -86,9 +107,10 @@ dfs-cli/
 │   │   ├── command.ts    Command and Io types
 │   │   ├── index.ts      COMMANDS registry
 │   │   ├── serve.ts      `dfs serve`: flags, role → processor → NodeDriver
-│   │   └── put.ts        `dfs put`: flags, file checks, client → stored line
+│   │   ├── put.ts        `dfs put`: flags, file checks, client → stored line
+│   │   └── get.ts        `dfs get`: flags, client → output file and read line
 │   └── platform/         Node adapters for `dfs-core`
-│       ├── node.ts       the set `serve` and `put` run on
+│       ├── node.ts       the set `serve`, `put` and `get` run on
 │       ├── tcp.ts        Transport: one TCP connection per frame
 │       ├── blobs.ts      BlobStore: flat files under a data directory
 │       ├── clock.ts      Clock
