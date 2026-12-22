@@ -31,6 +31,18 @@ export class Catalog {
   }
 
   /**
+   * Pick the Data node that currently holds a recorded replica of `name`;
+   * records nothing and never falls back to a non-holder.
+   *
+   * The first recorded holder that is still a candidate wins, keeping the
+   * recorded order even when the candidate order differs. `null` when the file
+   * is unknown or no recorded holder is a candidate.
+   */
+  holder(name: string, candidates: readonly NodeAddress[]): NodeAddress | null {
+    return this.matchingHolder(this.holdersByName.get(name), candidates);
+  }
+
+  /**
    * Pick the node that should take an upload of `name`; records nothing.
    *
    * The first recorded holder that is still a candidate wins, so a re-upload
@@ -40,14 +52,23 @@ export class Catalog {
    */
   place(name: string, candidates: readonly NodeAddress[]): NodeAddress | null {
     const holders = this.holdersByName.get(name);
-    if (holders !== undefined) {
-      for (const holder of holders) {
-        const key = memberKey(holder);
-        const same = candidates.find((candidate) => memberKey(candidate) === key);
-        if (same !== undefined) return same;
-      }
-    }
+    const match = this.matchingHolder(holders, candidates);
+    if (match !== null) return match;
     return this.leastLoaded(candidates, holders);
+  }
+
+  /** First recorded holder in `holders` that is also a candidate, keeping recorded order. */
+  private matchingHolder(
+    holders: readonly NodeAddress[] | undefined,
+    candidates: readonly NodeAddress[],
+  ): NodeAddress | null {
+    if (holders === undefined) return null;
+    for (const holder of holders) {
+      const key = memberKey(holder);
+      const same = candidates.find((candidate) => memberKey(candidate) === key);
+      if (same !== undefined) return same;
+    }
+    return null;
   }
 
   /**

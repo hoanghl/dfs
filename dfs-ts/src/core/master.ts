@@ -1,6 +1,7 @@
 /**
  * Master processor: announces itself to DNS, records every node that notifies
- * it, heartbeats its Data members and places client uploads on them.
+ * it, heartbeats its Data members, places client uploads and routes client
+ * reads to recorded holders.
  *
  * The heartbeat timer is `nextDeadline()` plus a `timeout` input, so the
  * driver's injected clock runs it. A `HeartbeatAck` only refreshes a known
@@ -15,7 +16,9 @@
  * A file enters the catalog on `ClientRequestAck`, not when it is placed; the
  * same handler fills the replica set up to `copies` by asking the upload's
  * holder to send a replica. `pending` remembers that target until a
- * `SendReplicaAck` from its IP records it. Read requests wait for M1.5.
+ * `SendReplicaAck` from its IP records it. Read requests are answered with a
+ * recorded holder only, and a Data node's read ack is logged without recording
+ * a holder or starting replication.
  */
 
 import { encode } from "../protocol/codec.js";
@@ -54,7 +57,7 @@ export interface MasterOptions {
   readonly copies?: number;
 }
 
-/** The Master role: joins through DNS on start, tracks and heartbeats members, and places uploads. */
+/** The Master role: joins through DNS on start, tracks and heartbeats members, places uploads and routes reads. */
 export class MasterProcessor implements Processor {
   private port: number | null = null;
   private nextHeartbeatAt: number | null = null;
@@ -216,18 +219,21 @@ export class MasterProcessor implements Processor {
   }
 
   /**
-   * Answer a write request with the Data node that should take the file, or
-   * with `null` when there is no Data member. A read request gets no answer.
+   * Answer a client request with the Data node that should take an upload or
+   * that already holds a read file, or with `null` when there is no such Data
+   * member. Reads only pick recorded holders and never fall back to placement.
    */
   private onRequestFromClient(packet: RequestFromClientPacket, input: FrameInput): Output[] {
     const client: NodeAddress = { ip: input.peer.ip, port: packet.port };
-    if (packet.action !== "write") {
+    if (packet.action === "read") {
+      const node = this.catalog.holder(packet.name, this.dataNodes());
       return [
+        { kind: "send", to: client, bytes: encode(createResponseNodeIp(node)) },
         {
           kind: "log",
-          level: "warn",
-          message: "master ignored read request",
-          meta: { name: packet.name, client },
+          level: node === null ? "warn" : "info",
+          message: node === null ? "master has no data node for read" : "master placed read",
+          meta: node === null ? { name: packet.name, client } : { name: packet.name, client, node },
         },
       ];
     }
@@ -247,20 +253,31 @@ export class MasterProcessor implements Processor {
   /**
    * Record the file a Data member says it stored and fill its replica set.
    *
-   * A read ack, or a sender that is not a Data member, is logged and ignored.
-   * A duplicate ack for a name with a replica pending is ignored. Otherwise
-   * the first holder is asked to send a replica until the file has `copies`
-   * holders, or until no non-holding Data member remains.
+   * A sender that is not a Data member is logged and ignored. A Data member's
+   * read ack is logged only: it never records a holder, touches `pending` or
+   * starts replication. A duplicate write ack for a name with a replica pending
+   * is ignored. Otherwise the first holder is asked to send a replica until the
+   * file has `copies` holders, or until no non-holding Data member remains.
    */
   private onClientRequestAck(packet: ClientRequestAckPacket, input: FrameInput): Output[] {
     const address: NodeAddress = { ip: input.peer.ip, port: packet.port };
-    if (packet.action !== "write" || this.cluster.get(address)?.role !== "data") {
+    if (this.cluster.get(address)?.role !== "data") {
       return [
         {
           kind: "log",
           level: "warn",
           message: "master ignored client request ack",
           meta: { action: packet.action, name: packet.name, address },
+        },
+      ];
+    }
+    if (packet.action === "read") {
+      return [
+        {
+          kind: "log",
+          level: "info",
+          message: "master logged read ack",
+          meta: { name: packet.name, address },
         },
       ];
     }

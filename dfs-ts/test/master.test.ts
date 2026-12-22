@@ -304,6 +304,8 @@ describe("MasterProcessor uploads", () => {
       master.handle({ kind: "frame", bytes: encode(packet), peer, now: NOW });
     const write = (name: string) =>
       frame(createRequestFromClient("write", CLIENT.port, name), CLIENT_SOCKET);
+    const read = (name: string) =>
+      frame(createRequestFromClient("read", CLIENT.port, name), CLIENT_SOCKET);
     const reply = (node: NodeAddress | null) => ({
       kind: "send",
       to: CLIENT,
@@ -311,9 +313,11 @@ describe("MasterProcessor uploads", () => {
     });
     const ack = (holder: NodeAddress, name: string) =>
       frame(createClientRequestAck("write", holder.port, name), socketOf(holder));
+    const readAck = (holder: NodeAddress, name: string) =>
+      frame(createClientRequestAck("read", holder.port, name), socketOf(holder));
     const replicaAck = (name: string, from: NodeAddress = DATA2) =>
       frame(createSendReplicaAck(name), socketOf(from));
-    return { catalog, frame, write, reply, ack, replicaAck };
+    return { catalog, frame, write, read, reply, ack, readAck, replicaAck };
   }
 
   test("U1 a write request is answered on the client's payload port with a Data member", () => {
@@ -346,13 +350,12 @@ describe("MasterProcessor uploads", () => {
     expect(write("a.txt")[0]).toEqual(reply(DATA));
   });
 
-  test("U4 an ack from a non-Data sender or for a read is ignored", () => {
+  test("U4 an ack from a non-Data sender is ignored", () => {
     const { catalog, frame } = joined();
 
     const ignored = [
       frame(createClientRequestAck("write", STRANGER.port, "a.txt"), STRANGER),
       frame(createClientRequestAck("write", PEER_MASTER.port, "a.txt"), PEER_MASTER),
-      frame(createClientRequestAck("read", DATA.port, "a.txt"), DATA),
     ];
 
     expect(catalog.holders("a.txt")).toEqual([]);
@@ -363,14 +366,76 @@ describe("MasterProcessor uploads", () => {
     }
   });
 
-  test("U5 a read request gets no reply", () => {
-    const { frame } = joined();
+  test("U5 read requests return the first recorded holder or null without recording", () => {
+    const { catalog, read, reply, ack, replicaAck } = joined();
+    // Record DATA2 first, then DATA as its replica; DATA is the first Data candidate.
+    ack(DATA2, "a.txt");
+    replicaAck("a.txt", DATA);
 
-    const outputs = frame(createRequestFromClient("read", CLIENT.port, "a.txt"), CLIENT_SOCKET);
+    const found = read("a.txt");
+    expect(found[0]).toEqual(reply(DATA2));
+    expect(found[1]).toMatchObject({
+      kind: "log",
+      level: "info",
+      message: "master placed read",
+      meta: { name: "a.txt", client: CLIENT, node: DATA2 },
+    });
 
-    expect(outputs).toMatchObject([
-      { kind: "log", level: "warn", message: "master ignored read request" },
+    for (const name of ["b.txt", "c.txt"]) {
+      const missing = read(name);
+      expect(missing[0]).toEqual(reply(null));
+      expect(missing[1]).toMatchObject({
+        kind: "log",
+        level: "warn",
+        message: "master has no data node for read",
+      });
+    }
+    expect(catalog.holders("a.txt")).toEqual([DATA2, DATA]);
+    expect(catalog.holders("b.txt")).toEqual([]);
+    expect(catalog.holders("c.txt")).toEqual([]);
+  });
+
+  test("U7 read requests with no Data node or only a non-Data holder reply null", () => {
+    const { read, reply } = joined([]);
+
+    expect(read("a.txt")[0]).toEqual(reply(null));
+
+    const cluster = new Cluster();
+    const catalog = new Catalog();
+    const master = new MasterProcessor(DNS, cluster, { catalog });
+    cluster.upsert(PEER_MASTER, "master", NOW);
+    catalog.record("a.txt", PEER_MASTER);
+    const outputs = master.handle({
+      kind: "frame",
+      bytes: encode(createRequestFromClient("read", CLIENT.port, "a.txt")),
+      peer: CLIENT_SOCKET,
+      now: NOW,
+    });
+
+    expect(outputs[0]).toEqual(reply(null));
+    expect(catalog.holders("a.txt")).toEqual([PEER_MASTER]);
+  });
+
+  test("U8 read acks from Data log only, leave catalog and pending untouched, and reject non-members", () => {
+    const { catalog, frame, ack, readAck, replicaAck } = joined();
+    ack(DATA, "a.txt");
+
+    for (const outputs of [readAck(DATA2, "a.txt"), readAck(DATA2, "a.txt"), readAck(DATA, "b.txt")]) {
+      expect(outputs).toMatchObject([
+        { kind: "log", level: "info", message: "master logged read ack" },
+      ]);
+      expect(decodedSends(outputs)).toEqual([]);
+    }
+    const fromMaster = frame(createClientRequestAck("read", PEER_MASTER.port, "a.txt"), PEER_MASTER);
+    expect(fromMaster).toMatchObject([
+      { kind: "log", level: "warn", message: "master ignored client request ack" },
     ]);
+    expect(catalog.holders("a.txt")).toEqual([DATA]);
+    expect(catalog.holders("b.txt")).toEqual([]);
+
+    // The pending target survived the read acks and still records its replica.
+    replicaAck("a.txt");
+    expect(catalog.holders("a.txt")).toEqual([DATA, DATA2]);
   });
 
   test("U6 a Master built without a catalog still records and places", () => {
