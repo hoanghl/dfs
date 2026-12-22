@@ -120,4 +120,28 @@ describe("Catalog", () => {
     expect(catalog.place("a.txt", [B, A])).toEqual(A);
     expect(catalog.place("a.txt", [B, D])).toEqual(B);
   });
+
+  test("K7 holder returns the first recorded candidate, or null when unknown or none", () => {
+    const catalog = new Catalog();
+    catalog.record("a.txt", A);
+    catalog.record("a.txt", B);
+
+    expect(catalog.holder("a.txt", [A, B])).toEqual(A);
+    expect(catalog.holder("a.txt", [B, A])).toEqual(A);
+    expect(catalog.holder("missing.txt", [A, B])).toBeNull();
+    expect(catalog.holder("a.txt", [])).toBeNull();
+  });
+
+  test("K8 holder skips non-candidate holders, prefers recorded order and records nothing", () => {
+    const catalog = new Catalog();
+    catalog.record("a.txt", A);
+    catalog.record("a.txt", B);
+
+    expect(catalog.holder("a.txt", [B, D])).toEqual(B);
+    expect(catalog.holder("a.txt", [D])).toBeNull();
+    expect(catalog.holder("b.txt", [A, B])).toBeNull();
+    expect(catalog.holders("a.txt")).toEqual([A, B]);
+    expect(catalog.holders("b.txt")).toEqual([]);
+    expect(catalog.place("b.txt", [A, B])).toEqual(A);
+  });
 });
