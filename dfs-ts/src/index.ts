@@ -5,7 +5,7 @@
  * three role processors of M1.1 (initialization), the Master and Data options
  * of M1.2 (heartbeat), `CombinedProcessor`, the `Catalog`, `StorageProcessor`
  * and `createClient` of M1.3, replica sets and Master-driven replication of
- * M1.4 and the types they are built on.
+ * M1.4, client reads and writes of M1.5 and the types they are built on.
  */
 
 export type { NodeAddress, NodeConfig, Role } from "./types.js";
@@ -13,7 +13,7 @@ export type { NodeAddress, NodeConfig, Role } from "./types.js";
 export { createClient } from "./client.js";
 export type { Client, ClientOptions } from "./client.js";
 export { Catalog } from "./core/catalog.js";
-export { DEFAULT_PUT_TIMEOUT_MS } from "./core/client.js";
+export { DEFAULT_GET_TIMEOUT_MS, DEFAULT_PUT_TIMEOUT_MS } from "./core/client.js";
 export { Cluster, memberKey } from "./core/cluster.js";
 export type { ClusterMember } from "./core/cluster.js";
 export { CombinedProcessor } from "./core/combined.js";
