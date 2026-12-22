@@ -12,8 +12,10 @@ import {
   createClientRequestAck,
   createClientUpload,
   createClientUploadAck,
+  createDataNodeSendData,
   createHeartbeat,
   createNotify,
+  createRequestFromClient,
   createRequestSendReplica,
   createSendReplica,
   createSendReplicaAck,
@@ -44,6 +46,8 @@ function setup(master: NodeAddress | null = MASTER) {
     storage.handle({ kind: "frame", bytes: encode(packet), peer: { ip, port: 55_000 }, now: NOW });
   const upload = (name: string, clientPort = 9000, ip?: string) =>
     frame(createClientUpload(clientPort, name, BYTES), ip);
+  const readRequest = (name: string, clientPort = 9000, ip?: string) =>
+    frame(createRequestFromClient("read", clientPort, name), ip);
   const request = (name: string, target = TARGET) => frame(createRequestSendReplica(target, name));
   const replica = (name: string, data = REPLICA_BYTES) => frame(createSendReplica(name, data));
   const result = (writeId: number, ok = true) =>
@@ -52,7 +56,7 @@ function setup(master: NodeAddress | null = MASTER) {
     storage.handle({ kind: "readBlobResult", readId, ok: true, data, now: NOW });
   const readFail = (readId: number, error = "no blob named notes.txt") =>
     storage.handle({ kind: "readBlobResult", readId, ok: false, error, now: NOW });
-  return { storage, frame, upload, request, replica, result, readOk, readFail };
+  return { storage, frame, upload, readRequest, request, replica, result, readOk, readFail };
 }
 
 /** The `writeId` of the only output, which must be a `writeBlob`. */
@@ -152,6 +156,112 @@ describe("StorageProcessor", () => {
     expect(storage.handle({ kind: "frame", bytes: new Uint8Array([255]), peer: MASTER, now: NOW })).toEqual([]);
   });
 
+  test("S8 a client read request asks for one read and answers nobody yet", () => {
+    const { readRequest } = setup();
+
+    const outputs = readRequest("notes.txt");
+
+    expect(outputs).toEqual([{ kind: "readBlob", readId: expect.any(Number), name: "notes.txt" }]);
+  });
+
+  test("S9 a client read result sends DataNodeSendData, then acks the Master with the node's port", () => {
+    const { readRequest, readOk } = setup();
+    const outputs = readOk(readIdOf(readRequest("notes.txt", 9000, "10.0.0.9")), BYTES);
+
+    expect(sends(outputs)).toEqual([
+      { to: { ip: "10.0.0.9", port: 9000 }, packet: createDataNodeSendData("notes.txt", BYTES) },
+      { to: MASTER, packet: createClientRequestAck("read", DATA.port, "notes.txt") },
+    ]);
+    expect(logLevels(outputs)).toEqual(["info"]);
+  });
+
+  test("S10 a failed client read logs an error, and unknown or answered readIds do nothing", () => {
+    const { readRequest, readOk, readFail } = setup();
+    const readId = readIdOf(readRequest("missing.txt"));
+
+    const failed = readFail(readId, "no blob named missing.txt");
+    expect(sends(failed)).toEqual([]);
+    expect(logLevels(failed)).toEqual(["error"]);
+    expect(readOk(readId)).toEqual([]);
+    expect(readOk(readId + 1)).toEqual([]);
+  });
+
+  test("S11 with no master known, a client read still sends the data and logs a warning", () => {
+    const { readRequest, readOk } = setup(null);
+
+    const outputs = readOk(readIdOf(readRequest("notes.txt")));
+
+    expect(sends(outputs)).toEqual([
+      { to: { ip: "10.0.0.9", port: 9000 }, packet: createDataNodeSendData("notes.txt", BYTES) },
+    ]);
+    expect(logLevels(outputs)).toEqual(["warn"]);
+  });
+
+  test("S12 write requests and other frames are ignored", () => {
+    const { storage, frame } = setup();
+
+    expect(frame(createRequestFromClient("write", 9000, "notes.txt"))).toEqual([]);
+    expect(frame(createHeartbeat(MASTER.port))).toEqual([]);
+    expect(storage.handle({ kind: "frame", bytes: new Uint8Array([255]), peer: MASTER, now: NOW })).toEqual([]);
+  });
+
+  test("S13 replica read and client read in flight, settling in reverse order, each get their own output", () => {
+    const { request, readRequest, readOk } = setup();
+    const replicaId = readIdOf(request("copy.txt"));
+    const clientId = readIdOf(readRequest("notes.txt"));
+
+    expect(clientId).not.toBe(replicaId);
+    expect(sends(readOk(clientId, BYTES))).toEqual([
+      { to: { ip: "10.0.0.9", port: 9000 }, packet: createDataNodeSendData("notes.txt", BYTES) },
+      { to: MASTER, packet: createClientRequestAck("read", DATA.port, "notes.txt") },
+    ]);
+    expect(sends(readOk(replicaId, REPLICA_BYTES))).toEqual([
+      { to: TARGET, packet: createSendReplica("copy.txt", REPLICA_BYTES) },
+    ]);
+  });
+
+  test("S16 an empty blob read logs an error instead of throwing for client and replica reads", () => {
+    const { readRequest, request, readOk } = setup();
+    const clientOutputs = readOk(readIdOf(readRequest("empty.txt")), new Uint8Array());
+    expect(sends(clientOutputs)).toEqual([]);
+    expect(logLevels(clientOutputs)).toEqual(["error"]);
+    expect(clientOutputs).toMatchObject([
+      { kind: "log", message: "storage failed to read blob for client", meta: { name: "empty.txt", error: "empty blob" } },
+    ]);
+
+    const replicaOutputs = readOk(readIdOf(request("empty-copy.txt")), new Uint8Array());
+    expect(sends(replicaOutputs)).toEqual([]);
+    expect(logLevels(replicaOutputs)).toEqual(["error"]);
+  });
+
+  test("S17 a known master with no started port still sends the data, warns about the port and does not ack", () => {
+    const storage = new StorageProcessor(() => MASTER);
+    const requestOutputs = storage.handle({
+      kind: "frame",
+      bytes: encode(createRequestFromClient("read", 9000, "notes.txt")),
+      peer: { ip: "10.0.0.9", port: 55_000 },
+      now: NOW,
+    });
+    const outputs = storage.handle({
+      kind: "readBlobResult",
+      readId: readIdOf(requestOutputs),
+      ok: true,
+      data: BYTES,
+      now: NOW,
+    });
+
+    expect(sends(outputs)).toEqual([
+      { to: { ip: "10.0.0.9", port: 9000 }, packet: createDataNodeSendData("notes.txt", BYTES) },
+    ]);
+    expect(logLevels(outputs)).toEqual(["warn"]);
+    expect(outputs).toContainEqual({
+      kind: "log",
+      level: "warn",
+      message: "storage served read but has no listening port",
+      meta: { name: "notes.txt", client: { ip: "10.0.0.9", port: 9000 } },
+    });
+  });
+
   test("R2–R3 RequestSendReplica asks for one read, and its result is sent to the target", () => {
     const { request, readOk } = setup();
 
@@ -196,7 +306,48 @@ describe("StorageProcessor", () => {
 });
 
 describe("Data node with storage", () => {
-  test("S8 the combined node joins, stores an upload, then acks the client and the master", async () => {
+  test("S14 a combined Data node serves a client read and acks the read to the Master", async () => {
+    const network = createMemoryNetwork();
+    const clock = createManualClock();
+    const blobStore = createMemoryBlobStore();
+    await blobStore.write("notes.txt", BYTES);
+    const data = new DataProcessor(DNS, { ip: DATA.ip });
+    const processor = new CombinedProcessor([data, new StorageProcessor(() => data.masterAddress)]);
+    const node = new NodeDriver(processor, network.createTransport(DATA.ip), clock, createRecordingLogger(), blobStore);
+
+    /** A bare peer that records every packet it receives. */
+    const listen = async (address: NodeAddress) => {
+      const transport = network.createTransport(address.ip);
+      const received: Packet[] = [];
+      await transport.listen(address.port, (bytes) => {
+        const result = decode(bytes);
+        if (result.ok) received.push(result.value);
+      });
+      return { received, send: (packet: Packet) => transport.send(DATA, encode(packet)) };
+    };
+    const client: NodeAddress = { ip: "10.0.0.9", port: 9000 };
+    const dns = await listen(DNS);
+    const master = await listen(MASTER);
+    const user = await listen(client);
+
+    await node.start(DATA.port);
+    await settle();
+    expect(dns.received).toEqual([createAskIp(DATA.port)]);
+    await dns.send(createAskIpAck(MASTER));
+    await settle();
+
+    await user.send(createRequestFromClient("read", client.port, "notes.txt"));
+    await settle();
+
+    expect(user.received).toEqual([createDataNodeSendData("notes.txt", BYTES)]);
+    expect(master.received).toEqual([
+      createNotify("data", DATA.port),
+      createClientRequestAck("read", DATA.port, "notes.txt"),
+    ]);
+    await node.stop();
+  });
+
+  test("S15 the combined node joins, stores an upload, then acks the client and the master", async () => {
     const network = createMemoryNetwork();
     const clock = createManualClock();
     const blobStore = createMemoryBlobStore();
