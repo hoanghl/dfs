@@ -31,6 +31,15 @@ export const DEFAULT_PUT_TIMEOUT_MS = 30_000;
 /** Longest wait for each reply of a get, in milliseconds; the last one includes the transfer of the file. */
 export const DEFAULT_GET_TIMEOUT_MS = 30_000;
 
+/** Largest timeout a platform timer accepts without overflowing to a short delay. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function checkTimeoutMs(timeoutMs: number): void {
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
+    throw new RangeError(`timeoutMs must be between 1 and ${MAX_TIMEOUT_MS}`);
+  }
+}
+
 /** How a put ended. */
 export type PutOutcome = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
@@ -57,7 +66,7 @@ export class PutProcessor implements Processor {
    * @param name Name the file is stored under.
    * @param data File bytes, held by reference until the upload is sent.
    * @param timeoutMs Longest wait for each reply.
-   * @throws RangeError when the name breaks the filename rule or `data` is empty.
+   * @throws RangeError when the name breaks the filename rule, `data` is empty or `timeoutMs` is out of range.
    */
   constructor(
     private readonly dns: NodeAddress,
@@ -67,6 +76,7 @@ export class PutProcessor implements Processor {
   ) {
     if (!isValidFileName(name)) throw new RangeError(`Invalid file name: ${JSON.stringify(name)}`);
     if (data.length === 0) throw new RangeError("Cannot put an empty file");
+    checkTimeoutMs(timeoutMs);
   }
 
   /** `null` while the put is still running. */
@@ -82,7 +92,7 @@ export class PutProcessor implements Processor {
         this.port = input.port;
         return this.ask(PacketId.AskIpAck, this.dns, encode(createAskIp(this.port)), input.now);
       case "frame":
-        return onFrame(input, (packet) => this.onPacket(packet, input.now));
+        return onFrame(input, (packet) => this.onPacket(packet, input.now, input.peer));
       case "timeout":
         if (this.waiting === null || input.now < this.waiting.until) return [];
         return this.fail(`no reply from ${memberKey(this.waiting.from)} within ${this.timeoutMs} ms`);
@@ -100,9 +110,9 @@ export class PutProcessor implements Processor {
     return this.waiting?.until ?? null;
   }
 
-  /** Act on the awaited packet; any other one is ignored. */
-  private onPacket(packet: Packet, now: number): Output[] {
-    if (packet.id !== this.waiting?.reply) return [];
+  /** Act on the awaited packet from the awaited node; any other one is ignored. */
+  private onPacket(packet: Packet, now: number, peer: NodeAddress): Output[] {
+    if (this.waiting === null || packet.id !== this.waiting.reply || peer.ip !== this.waiting.from.ip) return [];
     switch (packet.id) {
       case PacketId.AskIpAck: {
         if (packet.master === null) return this.fail("dns knows no master");
@@ -146,7 +156,7 @@ export class GetProcessor implements Processor {
    * @param dns Where `AskIp` goes.
    * @param name Name of the file to read.
    * @param timeoutMs Longest wait for each reply.
-   * @throws RangeError when the name breaks the filename rule.
+   * @throws RangeError when the name breaks the filename rule or `timeoutMs` is out of range.
    */
   constructor(
     private readonly dns: NodeAddress,
@@ -154,6 +164,7 @@ export class GetProcessor implements Processor {
     private readonly timeoutMs: number = DEFAULT_GET_TIMEOUT_MS,
   ) {
     if (!isValidFileName(name)) throw new RangeError(`Invalid file name: ${JSON.stringify(name)}`);
+    checkTimeoutMs(timeoutMs);
   }
 
   /** `null` while the get is still running. */
@@ -169,7 +180,7 @@ export class GetProcessor implements Processor {
         this.port = input.port;
         return this.ask(PacketId.AskIpAck, this.dns, encode(createAskIp(this.port)), input.now);
       case "frame":
-        return onFrame(input, (packet) => this.onPacket(packet, input.now));
+        return onFrame(input, (packet) => this.onPacket(packet, input.now, input.peer));
       case "timeout":
         if (this.waiting === null || input.now < this.waiting.until) return [];
         return this.fail(`no reply from ${memberKey(this.waiting.from)} within ${this.timeoutMs} ms`);
@@ -187,9 +198,9 @@ export class GetProcessor implements Processor {
     return this.waiting?.until ?? null;
   }
 
-  /** Act on the awaited packet; any other one is ignored. */
-  private onPacket(packet: Packet, now: number): Output[] {
-    if (packet.id !== this.waiting?.reply) return [];
+  /** Act on the awaited packet from the awaited node; any other one is ignored. */
+  private onPacket(packet: Packet, now: number, peer: NodeAddress): Output[] {
+    if (this.waiting === null || packet.id !== this.waiting.reply || peer.ip !== this.waiting.from.ip) return [];
     switch (packet.id) {
       case PacketId.AskIpAck: {
         if (packet.master === null) return this.fail("dns knows no master");
@@ -206,7 +217,7 @@ export class GetProcessor implements Processor {
           return this.fail(`unexpected file name ${JSON.stringify(packet.name)}`);
         }
         this.waiting = null;
-        this.result = { ok: true, data: packet.data };
+        this.result = { ok: true, data: packet.data.slice() };
         return [{ kind: "log", level: "info", message: "client read file", meta: { name: this.name } }];
       default:
         return [];

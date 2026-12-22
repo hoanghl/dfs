@@ -20,7 +20,7 @@ export interface ClientOptions {
   readonly transport: Transport;
   readonly clock: Clock;
   readonly logger: Logger;
-  /** Longest wait for each reply; defaults to `DEFAULT_PUT_TIMEOUT_MS` or `DEFAULT_GET_TIMEOUT_MS`. */
+  /** Longest wait for each reply, from 1 to 2147483647 ms; defaults to `DEFAULT_PUT_TIMEOUT_MS` or `DEFAULT_GET_TIMEOUT_MS`. */
   readonly timeoutMs?: number;
 }
 
@@ -36,12 +36,14 @@ export interface Client {
   put(name: string, data: Uint8Array): Promise<void>;
 
   /**
-   * Read `name` from the cluster. Resolves with the file bytes once the Data
-   * node sends them; the Master may log the read ack a moment later.
+   * Read `name` from the cluster. Resolves with a fresh copy of the file bytes
+   * once the Data node sends them; the Master may log the read ack a moment
+   * later. The Master records a file when a Data node acks the put, so a read
+   * right after `put` may miss until that ack is processed.
    *
    * Rejects on an invalid name, no Master or Data holder, a reply naming
-   * another file, a failed send, a reply that does not come in time, or a port
-   * that cannot be bound. Nothing is retried.
+   * another file, a failed send, a reply that does not come in time, an
+   * out-of-range timeout, or a port that cannot be bound. Nothing is retried.
    */
   get(name: string): Promise<Uint8Array>;
 }

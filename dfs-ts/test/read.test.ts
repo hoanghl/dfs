@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { createClient } from "../src/client.ts";
 import { Catalog } from "../src/core/catalog.ts";
-import { DEFAULT_GET_TIMEOUT_MS } from "../src/core/client.ts";
+import { GetProcessor, PutProcessor, DEFAULT_GET_TIMEOUT_MS } from "../src/core/client.ts";
 import { Cluster } from "../src/core/cluster.ts";
 import { CombinedProcessor } from "../src/core/combined.ts";
 import { DataProcessor } from "../src/core/data.ts";
@@ -12,6 +12,13 @@ import type { Processor } from "../src/core/processor.ts";
 import { StorageProcessor } from "../src/core/storage.ts";
 import { NodeDriver } from "../src/driver/driver.ts";
 import type { BlobStore, Transport } from "../src/driver/platform.ts";
+import { encode } from "../src/protocol/codec.ts";
+import {
+  createAskIpAck,
+  createDataNodeSendData,
+  createRequestFromClient,
+  createResponseNodeIp,
+} from "../src/protocol/packets.ts";
 import type { NodeAddress } from "../src/types.ts";
 import {
   createManualClock,
@@ -124,6 +131,7 @@ describe("Read end to end", () => {
     await settle();
 
     expect(data).toEqual(BYTES);
+    expect(data.buffer.byteLength).toBe(BYTES.length);
     expect(catalog.holders("a.txt")).toEqual([DATA_1, DATA_2]);
     const messages = masterLog.entries.slice(before).map((entry) => entry.message);
     expect(messages).toContain("master logged read ack");
@@ -166,6 +174,9 @@ describe("Read end to end", () => {
     const { client, open, stop } = await cluster([]);
     await expect(client.get("a/b")).rejects.toThrow(RangeError);
     await expect(client.get("..")).rejects.toThrow(RangeError);
+    expect(() => new GetProcessor(DNS, "a.txt", Infinity)).toThrow(RangeError);
+    expect(() => new GetProcessor(DNS, "a.txt", 0)).toThrow(RangeError);
+    expect(() => new PutProcessor(DNS, "a.txt", BYTES, Infinity)).toThrow(RangeError);
     expect(open.size).toBe(0);
     await stop();
 
@@ -173,6 +184,53 @@ describe("Read end to end", () => {
     await expect(orphan.client.get("a.txt")).rejects.toThrow("dns knows no master");
     expect(orphan.open.size).toBe(0);
     await orphan.stop();
+  });
+
+  test("GetProcessor ignores other senders, fails sends, copies bytes and ignores late frames", () => {
+    const get = new GetProcessor(DNS, "a.txt");
+    const peer = (ip: string): NodeAddress => ({ ip, port: 55_000 });
+    const now = 1_000;
+
+    expect(get.handle({ kind: "started", port: 5000, now })).toMatchObject([{ kind: "send", to: DNS }]);
+    expect(
+      get.handle({ kind: "frame", bytes: encode(createAskIpAck(MASTER)), peer: peer(MASTER.ip), now }),
+    ).toEqual([]);
+    expect(
+      get.handle({ kind: "frame", bytes: encode(createAskIpAck(MASTER)), peer: peer(DNS.ip), now }),
+    ).toEqual([{ kind: "send", to: MASTER, bytes: encode(createRequestFromClient("read", 5000, "a.txt")) }]);
+    expect(
+      get.handle({ kind: "frame", bytes: encode(createResponseNodeIp(DATA_1)), peer: peer(MASTER.ip), now }),
+    ).toEqual([{ kind: "send", to: DATA_1, bytes: encode(createRequestFromClient("read", 5000, "a.txt")) }]);
+
+    const data = new Uint8Array([1, 2, 3]);
+    const done = get.handle({
+      kind: "frame",
+      bytes: encode(createDataNodeSendData("a.txt", data)),
+      peer: peer(DATA_1.ip),
+      now,
+    });
+    expect(done).toMatchObject([{ kind: "log", level: "info", message: "client read file" }]);
+    const outcome = get.outcome;
+    if (outcome?.ok !== true) throw new Error("expected ok outcome");
+    expect(outcome.data).toEqual(data);
+    expect(outcome.data.buffer.byteLength).toBe(data.length);
+    expect(
+      get.handle({
+        kind: "frame",
+        bytes: encode(createDataNodeSendData("a.txt", data)),
+        peer: peer(DATA_1.ip),
+        now,
+      }),
+    ).toEqual([]);
+    expect(get.outcome).toBe(outcome);
+
+    const failing = new GetProcessor(DNS, "a.txt");
+    failing.handle({ kind: "started", port: 5000, now });
+    expect(failing.handle({ kind: "sendFailed", to: MASTER, now })).toEqual([]);
+    expect(failing.handle({ kind: "sendFailed", to: DNS, now })).toMatchObject([
+      { kind: "log", level: "warn", message: "client get failed" },
+    ]);
+    expect(failing.outcome).toEqual({ ok: false, error: "cannot send to 10.0.0.1:53" });
   });
 
   test("G5 a failed read on the holder logs an error, sends nothing and rejects at the deadline", async () => {

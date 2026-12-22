@@ -35,7 +35,15 @@ const client = createClient({ dns: { ip: "192.168.0.2", port: 7889 }, transport,
 await client.put("notes.txt", bytes);
 ```
 
-The Data node connects back to deliver the ack, so the client's machine must accept inbound connections.
+The Data node connects back to deliver the upload ack and read bytes, so the client's machine must accept inbound connections for both `put` and `get`.
+
+## Read a file
+
+```ts
+const bytes = await client.get("notes.txt");
+```
+
+`get` returns a fresh `Uint8Array` copy of the file bytes. A read right after `put` may miss until the Master records the write ack. `get` requires 0.1.4 nodes: 0.1.3 Masters ignore read requests, so it times out until they are upgraded.
 
 ## Release
 
