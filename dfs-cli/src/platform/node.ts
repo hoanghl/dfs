@@ -1,4 +1,4 @@
-/** The adapters `dfs serve` and `dfs put` run on by default; tests swap in their own. */
+/** The adapters `dfs serve`, `dfs put` and `dfs get` run on by default; tests swap in their own. */
 
 import type { BlobStore, Clock, Logger } from "dfs-core";
 

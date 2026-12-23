@@ -1,6 +1,6 @@
 # `dfs-cli` — the `dfs` command
 
-Bun + TypeScript command-line interface for the DFS cluster. Status: `dfs serve` runs a DNS, Master or Data node, and `dfs put` stores one file through them.
+Bun + TypeScript command-line interface for the DFS cluster. Status: `dfs serve` runs a DNS, Master or Data node, `dfs put` stores one file through them and `dfs get` reads it back.
 
 ## `dfs serve`
 
@@ -52,7 +52,31 @@ dfs put ./photo.jpg --dns 127.0.0.1:7889
 - **The client listens for replies on `--host`:`--port`.** The defaults are `0.0.0.0` and `0` (any free port), and the Data node dials back the IP it saw, so the host must be reachable from the Data node.
 - **One frame carries at most 64 MiB.** A larger file is rejected before anything is sent (exit 1); streaming larger files is later work.
 - **`--timeout-ms` bounds each reply**, including the upload; it defaults to 30000. After a timeout the file may still have been stored.
-- Exit codes: `0` stored, `1` failed put or unreadable file, `2` usage error.
+- **Ctrl+C or SIGTERM stops the wait** (exit 1). The file may still have been stored.
+- Exit codes: `0` stored, `1` failed or interrupted put or unreadable file, `2` usage error or invalid name.
+
+## `dfs get`
+
+```text
+dfs get <name> --dns <ip:port> [--out <path>] [--host <ipv4>] [--port <n>] [--timeout-ms <n>] [--log-level <level>]
+```
+
+It reads one stored file from a running cluster and writes it to disk:
+
+```bash
+dfs get photo.jpg --dns 127.0.0.1:7889 --out ./copy.jpg
+# dfs get: read photo.jpg (48213 bytes) from 127.0.0.1:7890 to ./copy.jpg
+```
+
+- **`--out` defaults to the name**, so the file lands in the current directory. A file already there is replaced only once the new one is fully written; devices and pipes such as `/dev/stdout` are written directly.
+- **Nothing is written when the read fails.** An unknown name fails with `master has no data node for the file`.
+- **A `get` right after a `put` can miss.** `put` returns before the Master records the file; run `get` again.
+- **The file comes back in one frame**, so anything `put` accepts can be read. `--host` and `--port` work as for `put`.
+- **`--timeout-ms` bounds each reply**, including the file; it defaults to 30000. A Data node that cannot read its copy sends nothing, so the read times out.
+- **Every node must run `dfs-core` 0.1.4 or later.** An older Master ignores read requests, so restart nodes that are already running: the Master first, then every Data node.
+- **Restarting the Master forgets every stored file**, because its records are in memory. Data nodes do not rejoin until they restart too; files stored before stay unreadable until they are put again.
+- **Ctrl+C or SIGTERM stops the wait** (exit 1) and writes nothing.
+- Exit codes: `0` read, `1` failed or interrupted get or unwritable output, `2` usage error or invalid name.
 
 ## Install
 
@@ -86,12 +110,15 @@ dfs-cli/
 │   │   ├── command.ts    Command and Io types
 │   │   ├── index.ts      COMMANDS registry
 │   │   ├── serve.ts      `dfs serve`: flags, role → processor → NodeDriver
-│   │   └── put.ts        `dfs put`: flags, file checks, client → stored line
+│   │   ├── client-call.ts  one client call over TCP, shared by put and get
+│   │   ├── put.ts        `dfs put`: flags, file checks, client → stored line
+│   │   └── get.ts        `dfs get`: flags, client → output file and read line
 │   └── platform/         Node adapters for `dfs-core`
-│       ├── node.ts       the set `serve` and `put` run on
+│       ├── node.ts       the set `serve`, `put` and `get` run on
 │       ├── tcp.ts        Transport: one TCP connection per frame
 │       ├── blobs.ts      BlobStore: flat files under a data directory
 │       ├── clock.ts      Clock
+│       ├── output.ts     write a download without destroying the old file
 │       ├── logger.ts     Logger
 │       └── address.ts    parse `ip:port` and bounded integers
 └── test/                 bun test
