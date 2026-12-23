@@ -1,17 +1,13 @@
 import { isIPv4 } from "node:net";
-import { writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 
-import {
-  createClient,
-  DEFAULT_GET_TIMEOUT_MS,
-  type NodeAddress,
-  type Transport,
-} from "dfs-core";
+import { DEFAULT_GET_TIMEOUT_MS, type NodeAddress } from "dfs-core";
 
 import { parseAddress, parseInteger } from "../platform/address.ts";
 import { LOG_LEVELS, type LogLevel } from "../platform/logger.ts";
 import { nodePlatform, type Platform } from "../platform/node.ts";
+import { writeOutput } from "../platform/output.ts";
+import { callClient, isInvalidName } from "./client-call.ts";
 import type { Command } from "./command.ts";
 
 const DEFAULT_HOST = "0.0.0.0";
@@ -129,33 +125,18 @@ export function createGetCommand(platform: Platform): Command {
       }
 
       const { options } = parsed;
-      const logger = platform.createLogger(options.logLevel, io.err);
-      const tcp = platform.createTransport({ host: options.host, logger });
-
-      // The client hides which node serves the file, so record each send: the
-      // last one is the read request to the holding Data node.
-      const sends: NodeAddress[] = [];
-      const transport: Transport = {
-        listen: (port, onFrame) => tcp.transport.listen(port, onFrame),
-        send: (to, frame) => {
-          sends.push(to);
-          return tcp.transport.send(to, frame);
-        },
-      };
-      const client = createClient({
-        dns: options.dns,
-        transport,
-        clock: platform.clock,
-        logger,
-        timeoutMs: options.timeoutMs,
-      });
-
-      const data = await client.get(options.name);
-
-      const node = sends.at(-1);
-      if (node === undefined) throw new Error("get succeeded but no Data node was contacted");
+      let read;
       try {
-        await writeFile(options.out, data);
+        read = await callClient(platform, options, io, (client) => client.get(options.name));
+      } catch (error) {
+        if (!isInvalidName(error)) throw error;
+        io.err(`dfs get: ${error.message}`);
+        io.err("Run 'dfs get --help' for usage.");
+        return 2;
+      }
+      const { result: data, node } = read;
+      try {
+        await writeOutput(options.out, data);
       } catch (error) {
         throw new Error(`cannot write '${options.out}': ${error instanceof Error ? error.message : String(error)}`);
       }

@@ -9,3 +9,5 @@
 - `dfs put <path> --dns <ip:port>`: stores one file and prints `dfs put: stored <name> (<n> bytes) on <ip:port>`. The name defaults to the path's base name; a file over the 64 MiB frame cap is rejected before anything is sent; exit codes are 0 stored, 1 failed, 2 usage error.
 - `dfs-core` 0.1.3, adding replication over real TCP: after `dfs put`, the Master copies the file to a second Data node; with one Data node no copy is made.
 - `dfs-core` 0.1.4, adding `dfs get <name> --dns <ip:port>`: reads one file from its holder, writes it to `--out` (default `<name>`, replacing any file there) and prints `dfs get: read <name> (<n> bytes) from <ip:port> to <path>`. Nothing is written when the read fails; exit codes are 0 read, 1 failed, 2 usage error. Running nodes need 0.1.4 too: an older Master ignores read requests.
+- `dfs get` writes `--out` through a temp file and a rename, so a failed write keeps the old file.
+- `dfs put` and `dfs get`: `--port` now sets the reply port (it was ignored), the first Ctrl+C or SIGTERM stops the call with exit 1, and an invalid file name exits 2.

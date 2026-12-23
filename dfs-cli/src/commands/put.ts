@@ -3,17 +3,13 @@ import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
 
-import {
-  createClient,
-  DEFAULT_PUT_TIMEOUT_MS,
-  type NodeAddress,
-  type Transport,
-} from "dfs-core";
+import { DEFAULT_PUT_TIMEOUT_MS, type NodeAddress } from "dfs-core";
 
 import { parseAddress, parseInteger } from "../platform/address.ts";
 import { LOG_LEVELS, type LogLevel } from "../platform/logger.ts";
 import { nodePlatform, type Platform } from "../platform/node.ts";
 import { DEFAULT_MAX_FRAME_BYTES } from "../platform/tcp.ts";
+import { callClient, isInvalidName } from "./client-call.ts";
 import type { Command } from "./command.ts";
 
 const DEFAULT_HOST = "0.0.0.0";
@@ -167,31 +163,15 @@ export function createPutCommand(platform: Platform): Command {
       const { options } = parsed;
       const data = await readUpload(options.path, options.name);
 
-      const logger = platform.createLogger(options.logLevel, io.err);
-      const tcp = platform.createTransport({ host: options.host, logger });
-
-      // The client hides which node takes the file, so record each send: the
-      // last one is the upload, and the client uploads to the chosen Data node.
-      const sends: NodeAddress[] = [];
-      const transport: Transport = {
-        listen: (port, onFrame) => tcp.transport.listen(port, onFrame),
-        send: (to, frame) => {
-          sends.push(to);
-          return tcp.transport.send(to, frame);
-        },
-      };
-      const client = createClient({
-        dns: options.dns,
-        transport,
-        clock: platform.clock,
-        logger,
-        timeoutMs: options.timeoutMs,
-      });
-
-      await client.put(options.name, data);
-
-      const node = sends.at(-1);
-      if (node === undefined) throw new Error("put succeeded but no Data node was contacted");
+      let node;
+      try {
+        ({ node } = await callClient(platform, options, io, (client) => client.put(options.name, data)));
+      } catch (error) {
+        if (!isInvalidName(error)) throw error;
+        io.err(`dfs put: ${error.message}`);
+        io.err("Run 'dfs put --help' for usage.");
+        return 2;
+      }
       io.out(`dfs put: stored ${options.name} (${data.length} bytes) on ${node.ip}:${node.port}`);
       return 0;
     },
