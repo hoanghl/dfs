@@ -1,6 +1,6 @@
 /**
  * Packets exchanged by the nodes (initialization, heartbeat, client reads and
- * writes, and replication), plus the wire codes they share.
+ * writes, replication, and graceful shutdown), plus the wire codes they share.
  *
  * A packet is a plain value: no bytes, no I/O. Only `codec.ts` knows the frame
  * layout, and only the platform adapters see sockets.
@@ -9,7 +9,7 @@
 import type { NodeAddress, Role } from "../types.js";
 
 /**
- * Packet ids from the Rust `PacketId`. Only the M1.1 to M1.5 packets are
+ * Packet ids from the Rust `PacketId`. Only the M1.1 to M1.6 packets are
  * listed; the remaining ids arrive with the milestone that needs them.
  */
 export const PacketId = {
@@ -27,6 +27,7 @@ export const PacketId = {
   ClientRequestAck: 12,
   Notify: 15,
   ClientUploadAck: 16,
+  GracefulShutdown: 17,
 } as const;
 
 export type PacketId = (typeof PacketId)[keyof typeof PacketId];
@@ -171,6 +172,15 @@ export interface SendReplicaAckPacket {
   readonly name: string;
 }
 
+/**
+ * Any sender → node: "stop once the work you have started is done".
+ *
+ * The payload is empty, so the packet carries nothing but its id.
+ */
+export interface GracefulShutdownPacket {
+  readonly id: typeof PacketId.GracefulShutdown;
+}
+
 /** Every packet this milestone can encode and decode. */
 export type Packet =
   | HeartbeatPacket
@@ -186,7 +196,8 @@ export type Packet =
   | ClientUploadAckPacket
   | RequestSendReplicaPacket
   | SendReplicaPacket
-  | SendReplicaAckPacket;
+  | SendReplicaAckPacket
+  | GracefulShutdownPacket;
 
 /** Build a `Heartbeat` packet. */
 export function createHeartbeat(port: number): HeartbeatPacket {
@@ -277,6 +288,11 @@ export function createSendReplica(
 /** Build a `SendReplicaAck` packet. */
 export function createSendReplicaAck(name: string): SendReplicaAckPacket {
   return { id: PacketId.SendReplicaAck, name };
+}
+
+/** Build a `GracefulShutdown` packet: an empty payload. */
+export function createGracefulShutdown(): GracefulShutdownPacket {
+  return { id: PacketId.GracefulShutdown };
 }
 
 /** Encode a role for the wire. Throws only on a role that has no code. */

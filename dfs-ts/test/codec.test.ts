@@ -15,6 +15,7 @@ import {
   createClientUpload,
   createClientUploadAck,
   createDataNodeSendData,
+  createGracefulShutdown,
   createHeartbeat,
   createHeartbeatAck,
   createNotify,
@@ -291,7 +292,7 @@ describe("C8 unknown role byte", () => {
 
 describe("C9 unknown packet id", () => {
   test("ids this milestone does not handle", () => {
-    for (const packetId of [0, 13, 14, 17, 18, 255]) {
+    for (const packetId of [0, 13, 14, 18, 255]) {
       const error = expectError(
         frameOf(packetId, []),
         "unknown_packet",
@@ -719,5 +720,33 @@ describe("C35 DataNodeSendData id 11 is known", () => {
   test("a malformed id 11 frame is not unknown_packet", () => {
     const error = expectError(frameOf(PacketId.DataNodeSendData, []), "missing_separator");
     expect(error.packetId).toBe(PacketId.DataNodeSendData);
+  });
+});
+
+describe("C36 GracefulShutdown golden bytes", () => {
+  test("empty payload, round trip", () => {
+    expectGolden(createGracefulShutdown(), "11 00 00 00 00");
+  });
+});
+
+describe("C37 GracefulShutdown takes no payload", () => {
+  test("any payload is invalid_payload_size", () => {
+    for (const size of [1, 2, 6]) {
+      const error = expectError(
+        frameOf(PacketId.GracefulShutdown, new Array<number>(size).fill(0)),
+        "invalid_payload_size",
+      );
+      expect(error.packetId).toBe(PacketId.GracefulShutdown);
+      expect(error.expectedPayloadSize).toEqual([0]);
+      expect(error.actualPayloadSize).toBe(size);
+    }
+  });
+});
+
+describe("C38 GracefulShutdown id 17 is known", () => {
+  test("an empty id 17 frame decodes instead of being unknown_packet", () => {
+    expect(expectOk(decode(frameOf(17, [])))).toEqual({
+      id: PacketId.GracefulShutdown,
+    });
   });
 });
