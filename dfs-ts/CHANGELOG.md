@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Codec for `GracefulShutdown` (17): an empty payload, and any payload bytes return a `ProtocolError` value. No role acts on the packet yet, so a node now ignores it instead of logging `unknown_packet`.
-- `NodeDriver.stop(graceMs)` finishes started work: it closes the listener, ignores new frames and timeouts, and keeps feeding write, read and send results until none is left or `graceMs` (default `DEFAULT_STOP_GRACE_MS` = 10 s) has passed; `0` does not wait. New `closed` promise, and a new `stop` output lets a processor ask for the same. A `stop()` can now take up to the grace period, so pass `0` to return at once, as `put` and `get` do. `start` after `stop` no longer binds the port.
+- `NodeDriver.stop(graceMs)` finishes started work: it closes the listener, ignores new frames and timeouts, and keeps feeding write, read and send results until none is left or `graceMs` (default `DEFAULT_STOP_GRACE_MS` = 10 s) has passed; `0` does not wait. New `closed` promise, and a new `stop` output lets a processor ask for the same. A `stop()` can now take up to the grace period, so pass `0` to return at once, as `put` and `get` do. `start` after `stop` no longer binds the port. `stop` rejects with `RangeError` outside 0 to 2147483647 ms. A failed listener close is now logged at `warn` and the stop resolves, where `stop()` used to reject. `Transport` adapters must keep `send` working after the listener closes, and must settle `listen` and `close`.
 
 ## 0.1.4 — 2026-12-22
 

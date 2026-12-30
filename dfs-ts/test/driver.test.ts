@@ -4,7 +4,7 @@ import { createClient } from "../src/client.ts";
 import { DEFAULT_GET_TIMEOUT_MS, DEFAULT_PUT_TIMEOUT_MS } from "../src/core/client.ts";
 import type { Input, Output, Processor } from "../src/core/processor.ts";
 import { DEFAULT_STOP_GRACE_MS, NodeDriver } from "../src/driver/driver.ts";
-import type { BlobStore, Transport } from "../src/driver/platform.ts";
+import type { BlobStore, Server, Transport } from "../src/driver/platform.ts";
 import type { NodeAddress } from "../src/types.ts";
 import {
   createManualClock,
@@ -571,5 +571,50 @@ describe("NodeDriver", () => {
 
     expect(processor.kinds).toEqual([]);
     await network.createTransport(NODE_IP).listen(41_000, () => {});
+  });
+
+  test.each([Infinity, NaN, -1, 2 ** 31])("stop(%p) rejects with RangeError and leaves the node running", async (graceMs) => {
+    const processor = new ScriptedProcessor();
+    const { clock, network, driver } = setup(processor);
+    processor.deadline = clock.now() + 100;
+    await driver.start(0);
+
+    await expect(driver.stop(graceMs)).rejects.toThrow(RangeError);
+
+    // Still armed and still listening.
+    expect(clock.armed()).toBe(1);
+    await expect(network.createTransport(NODE_IP).listen(41_000, () => {})).rejects.toThrow("in use");
+    // The largest delay a timer accepts is allowed.
+    await driver.stop(2 ** 31 - 1);
+  });
+
+  test("a failed listener close warns, and the stop still resolves", async () => {
+    const processor = new ScriptedProcessor();
+    const { logger, driver } = setup(processor, (inner) => ({
+      send: inner.send,
+      async listen(port, onFrame) {
+        const server = await inner.listen(port, onFrame);
+        return { port: server.port, close: () => Promise.reject(new Error("boom")) };
+      },
+    }));
+
+    await driver.start(0);
+    await driver.stop();
+
+    expect(logger.entries).toEqual([{ level: "warn", message: "listener close failed", meta: { error: "boom" } }]);
+  });
+
+  test("a listen that rejects during stop fails start and still resolves the stop", async () => {
+    const listening = deferred<Server>();
+    const processor = new ScriptedProcessor();
+    const { logger, driver } = setup(processor, (inner) => ({ send: inner.send, listen: () => listening.promise }));
+
+    const starting = driver.start(0);
+    const stopping = driver.stop();
+    listening.reject(new Error("port in use"));
+
+    await expect(starting).rejects.toThrow("port in use");
+    await stopping;
+    expect(logger.entries).toEqual([]);
   });
 });

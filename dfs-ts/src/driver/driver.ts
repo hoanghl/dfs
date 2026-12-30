@@ -17,6 +17,9 @@ import type { BlobStore, Clock, Logger, Server, Timer, Transport } from "./platf
 /** Longest a {@link NodeDriver.stop} waits for started work, in milliseconds. */
 export const DEFAULT_STOP_GRACE_MS = 10_000;
 
+/** Largest delay a platform timer accepts; above it, and for `NaN`, it fires almost at once. */
+const MAX_GRACE_MS = 2_147_483_647;
+
 /** The kinds of work a stop waits for. */
 type Work = "writes" | "reads" | "sends";
 
@@ -99,9 +102,14 @@ export class NodeDriver {
    * left behind and logged, and its result is dropped. Only the first call
    * sets the grace period; every call resolves with {@link closed}.
    *
-   * @param graceMs Longest wait on the injected clock; `0` does not wait.
+   * @param graceMs Longest wait on the injected clock, from 0 to 2147483647 ms;
+   * `0` does not wait. Outside that range the call rejects with a `RangeError`
+   * and the node keeps running.
    */
   stop(graceMs: number = DEFAULT_STOP_GRACE_MS): Promise<void> {
+    if (!Number.isFinite(graceMs) || graceMs < 0 || graceMs > MAX_GRACE_MS) {
+      return Promise.reject(new RangeError(`graceMs must be between 0 and ${MAX_GRACE_MS}`));
+    }
     if (!this.stopping) {
       this.stopping = true;
       this.timer?.cancel();
@@ -133,7 +141,7 @@ export class NodeDriver {
         this.stopped = true;
         resolve();
       };
-      if (this.idle() || graceMs <= 0) {
+      if (this.idle() || graceMs === 0) {
         end();
         return;
       }
