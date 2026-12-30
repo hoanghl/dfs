@@ -73,7 +73,7 @@ export function createClient(options: ClientOptions): Client {
         const outcome = await finished;
         if (!outcome.ok) throw new Error(`put ${JSON.stringify(name)} failed: ${outcome.error}`);
       } finally {
-        await driver.stop();
+        await driver.stop(0);
       }
     },
 
@@ -100,7 +100,7 @@ export function createClient(options: ClientOptions): Client {
         if (!outcome.ok) throw new Error(`get ${JSON.stringify(name)} failed: ${outcome.error}`);
         return outcome.data;
       } finally {
-        await driver.stop();
+        await driver.stop(0);
       }
     },
   };

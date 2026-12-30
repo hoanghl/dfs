@@ -23,6 +23,10 @@ export interface Server {
  * `onFrame` must never be called synchronously from inside `send`: the driver
  * handles one input at a time and does not queue a call that arrives while it
  * is already handling one. Deliver on a later tick, as a real socket does.
+ *
+ * `send` must keep working after the listener is closed, because a stopping
+ * node still sends the acks of finished work. `listen` and `Server.close` must
+ * settle: a stop waits for both, whatever its grace period.
  */
 export interface Transport {
   listen(port: number, onFrame: (frame: Uint8Array, peer: NodeAddress) => void): Promise<Server>;

@@ -6,10 +6,22 @@
  * `await`, so one slow peer or disk never holds up the others; a rejected send
  * comes back as a `sendFailed` input, a settled write as a `writeBlobResult`
  * input and a settled read as a `readBlobResult` input.
+ *
+ * A stop closes the listener at once, then drains: results of writes, reads and
+ * sends already started are still fed, until none is left or the grace period ends.
  */
 
 import type { Input, Output, Processor } from "../core/processor.js";
 import type { BlobStore, Clock, Logger, Server, Timer, Transport } from "./platform.js";
+
+/** Longest a {@link NodeDriver.stop} waits for started work, in milliseconds. */
+export const DEFAULT_STOP_GRACE_MS = 10_000;
+
+/** Largest delay a platform timer accepts; above it, and for `NaN`, it fires almost at once. */
+const MAX_GRACE_MS = 2_147_483_647;
+
+/** The kinds of work a stop waits for. */
+type Work = "writes" | "reads" | "sends";
 
 /**
  * Runs one {@link Processor} on a transport and a clock.
@@ -22,9 +34,23 @@ export class NodeDriver {
   /** Frames that arrived while `listen` was still resolving; fed after `started`. */
   private readonly early: Input[] = [];
   private ready = false;
+  /** Set when a stop begins: frames and timeouts are ignored, no timer is armed. */
+  private stopping = false;
+  /** Set when the drain ends: every input is dropped. */
   private stopped = false;
   private timer: Timer | null = null;
   private server: Server | null = null;
+  private listening: Promise<Server> | null = null;
+  /** Work started and not yet settled with its result fed. */
+  private readonly inFlight: Record<Work, number> = { writes: 0, reads: 0, sends: 0 };
+  /** Ends a running drain; `null` when none is waiting. */
+  private onIdle: (() => void) | null = null;
+  private markClosed!: () => void;
+
+  /** Resolves once a stop, from {@link stop} or a `stop` output, is complete. */
+  readonly closed: Promise<void> = new Promise((resolve) => {
+    this.markClosed = resolve;
+  });
 
   /**
    * @param processor Role logic; receives every input, one at a time.
@@ -46,20 +72,21 @@ export class NodeDriver {
    *
    * Frames that arrive while `listen` is still resolving are held and fed
    * after `started`, so no frame ever precedes it. Resolves once startup is
-   * done; the node keeps running on events until {@link stop}.
+   * done; the node keeps running on events until {@link stop}. After a stop it
+   * does nothing.
    *
    * @param port Port to listen on; `0` lets the transport pick one.
    */
   async start(port: number): Promise<void> {
-    const server = await this.transport.listen(port, (bytes, peer) => {
+    if (this.stopping) return;
+    this.listening = this.transport.listen(port, (bytes, peer) => {
       const input: Input = { kind: "frame", bytes, peer, now: this.clock.now() };
       if (this.ready) this.feed(input);
       else this.early.push(input);
     });
-    if (this.stopped) {
-      await server.close();
-      return;
-    }
+    const server = await this.listening;
+    // A stop() that ran during listen closes the server; wait for that.
+    if (this.stopping) return this.closed;
     this.server = server;
     this.ready = true;
     this.feed({ kind: "started", port: server.port, now: this.clock.now() });
@@ -67,22 +94,87 @@ export class NodeDriver {
   }
 
   /**
-   * Close the listener and the timer. Safe to call twice.
+   * Stop the node: cancel the timer, close the listener, then wait for the
+   * writes, reads and sends already started.
    *
-   * After this, inputs from late frames or failed sends are dropped and the
-   * timer is never re-armed.
+   * While waiting, their results are still fed and the outputs carried out;
+   * frames and timeouts are ignored. Work still unfinished after `graceMs` is
+   * left behind and logged, and its result is dropped. Only the first call
+   * sets the grace period; every call resolves with {@link closed}.
+   *
+   * @param graceMs Longest wait on the injected clock, from 0 to 2147483647 ms;
+   * `0` does not wait. Outside that range the call rejects with a `RangeError`
+   * and the node keeps running.
    */
-  async stop(): Promise<void> {
-    if (this.stopped) return;
-    this.stopped = true;
-    this.timer?.cancel();
-    this.timer = null;
-    await this.server?.close();
+  stop(graceMs: number = DEFAULT_STOP_GRACE_MS): Promise<void> {
+    if (!Number.isFinite(graceMs) || graceMs < 0 || graceMs > MAX_GRACE_MS) {
+      return Promise.reject(new RangeError(`graceMs must be between 0 and ${MAX_GRACE_MS}`));
+    }
+    if (!this.stopping) {
+      this.stopping = true;
+      this.timer?.cancel();
+      this.timer = null;
+      void Promise.all([this.closeListener(), this.drain(graceMs)]).then(() => this.markClosed());
+    }
+    return this.closed;
+  }
+
+  /** Close the listener, waiting first for a `listen` still resolving. */
+  private async closeListener(): Promise<void> {
+    // A rejected listen is reported by start(), and leaves nothing to close.
+    const server = this.server ?? (await this.listening?.catch(() => null));
+    try {
+      await server?.close();
+    } catch (error) {
+      this.logger.warn("listener close failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  /**
+   * Resolve when no work is in flight or `graceMs` has passed, and from that
+   * moment drop every input.
+   */
+  private drain(graceMs: number): Promise<void> {
+    return new Promise((resolve) => {
+      const end = () => {
+        this.onIdle = null;
+        this.stopped = true;
+        resolve();
+      };
+      if (this.idle() || graceMs === 0) {
+        end();
+        return;
+      }
+      const grace = this.clock.after(graceMs, () => {
+        this.logger.warn("stop cut off unfinished work", { ...this.inFlight });
+        end();
+      });
+      this.onIdle = () => {
+        grace.cancel();
+        end();
+      };
+    });
+  }
+
+  private idle(): boolean {
+    return this.inFlight.writes + this.inFlight.reads + this.inFlight.sends === 0;
+  }
+
+  /**
+   * Count `work` as in flight until it settles. `work` must include feeding its
+   * result, so the work that result starts is counted before this one ends.
+   */
+  private track(kind: Work, work: Promise<void>): void {
+    this.inFlight[kind] += 1;
+    void work.finally(() => {
+      this.inFlight[kind] -= 1;
+      if (this.idle()) this.onIdle?.();
+    });
   }
 
   /**
    * Run one input through the processor, carry out its outputs, then re-arm
-   * the timer.
+   * the timer, or stop if one of the outputs asked for it.
    *
    * Calls never nest, so inputs need no queue and are handled in the order
    * they arrive: {@link Transport} never calls `onFrame` from inside `send`,
@@ -90,8 +182,12 @@ export class NodeDriver {
    */
   private feed(input: Input): void {
     if (this.stopped) return;
-    for (const output of this.processor.handle(input)) this.execute(output);
-    this.rearmTimer();
+    if (this.stopping && (input.kind === "frame" || input.kind === "timeout")) return;
+    const outputs = this.processor.handle(input);
+    for (const output of outputs) this.execute(output);
+    // Only now, so work listed after a `stop` output is started and counted first.
+    if (outputs.some((output) => output.kind === "stop")) void this.stop();
+    if (!this.stopping) this.rearmTimer();
   }
 
   /**
@@ -100,7 +196,8 @@ export class NodeDriver {
    * A `log` goes to the logger. A `send` starts without `await`, so peers do
    * not wait on each other; a rejection comes back as a `sendFailed` input.
    * A `writeBlob` and a `readBlob` follow the same pattern and answer with a
-   * `writeBlobResult` or a `readBlobResult` input.
+   * `writeBlobResult` or a `readBlobResult` input. A `stop` is left to
+   * {@link feed}.
    */
   private execute(output: Output): void {
     switch (output.kind) {
@@ -108,15 +205,20 @@ export class NodeDriver {
         this.logger[output.level](output.message, output.meta);
         return;
       case "send":
-        void this.transport.send(output.to, output.bytes).catch(() => {
-          this.feed({ kind: "sendFailed", to: output.to, now: this.clock.now() });
-        });
+        this.track(
+          "sends",
+          this.transport.send(output.to, output.bytes).catch(() => {
+            this.feed({ kind: "sendFailed", to: output.to, now: this.clock.now() });
+          }),
+        );
         return;
       case "writeBlob":
         this.writeBlob(output);
         return;
       case "readBlob":
         this.readBlob(output);
+        return;
+      case "stop":
         return;
     }
   }
@@ -129,7 +231,7 @@ export class NodeDriver {
    */
   private writeBlob(output: Extract<Output, { kind: "writeBlob" }>): void {
     if (this.blobStore === undefined) {
-      void Promise.resolve().then(() => {
+      const write = Promise.resolve().then(() => {
         this.feed({
           kind: "writeBlobResult",
           writeId: output.writeId,
@@ -138,9 +240,10 @@ export class NodeDriver {
           now: this.clock.now(),
         });
       });
+      this.track("writes", write);
       return;
     }
-    void this.blobStore.write(output.name, output.data).then(
+    const write = this.blobStore.write(output.name, output.data).then(
       () => {
         this.feed({ kind: "writeBlobResult", writeId: output.writeId, ok: true, now: this.clock.now() });
       },
@@ -154,6 +257,7 @@ export class NodeDriver {
         });
       },
     );
+    this.track("writes", write);
   }
 
   /**
@@ -164,7 +268,7 @@ export class NodeDriver {
    */
   private readBlob(output: Extract<Output, { kind: "readBlob" }>): void {
     if (this.blobStore === undefined) {
-      void Promise.resolve().then(() => {
+      const read = Promise.resolve().then(() => {
         this.feed({
           kind: "readBlobResult",
           readId: output.readId,
@@ -173,9 +277,10 @@ export class NodeDriver {
           now: this.clock.now(),
         });
       });
+      this.track("reads", read);
       return;
     }
-    void this.blobStore.read(output.name).then(
+    const read = this.blobStore.read(output.name).then(
       (data) => {
         this.feed({ kind: "readBlobResult", readId: output.readId, ok: true, data, now: this.clock.now() });
       },
@@ -189,6 +294,7 @@ export class NodeDriver {
         });
       },
     );
+    this.track("reads", read);
   }
 
   /**

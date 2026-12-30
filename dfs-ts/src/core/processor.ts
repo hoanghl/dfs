@@ -29,6 +29,8 @@ export type Output =
   | { readonly kind: "writeBlob"; readonly writeId: number; readonly name: string; readonly data: Uint8Array }
   /** Read one blob through the driver's `BlobStore`. */
   | { readonly kind: "readBlob"; readonly readId: number; readonly name: string }
+  /** Ask the driver to stop, finishing started work; acted on after every output of the same call. */
+  | { readonly kind: "stop" }
   | {
       readonly kind: "log";
       readonly level: "debug" | "info" | "warn" | "error";

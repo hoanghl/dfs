@@ -48,6 +48,8 @@ export function settle(): Promise<void> {
 
 export interface ManualClock extends Clock {
   advance(ms: number): void;
+  /** Timers scheduled and neither fired nor cancelled. */
+  armed(): number;
 }
 
 interface Scheduled {
@@ -61,6 +63,7 @@ export function createManualClock(start = 1_000): ManualClock {
 
   return {
     now: () => now,
+    armed: () => timers.size,
     /** One-shot: fires once when `advance` passes `ms`, unless cancelled first. */
     after(ms, fn): Timer {
       const timer: Scheduled = { due: now + Math.max(0, ms), tick: fn };
