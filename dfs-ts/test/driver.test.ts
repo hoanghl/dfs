@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
+import { createClient } from "../src/client.ts";
+import { DEFAULT_GET_TIMEOUT_MS, DEFAULT_PUT_TIMEOUT_MS } from "../src/core/client.ts";
 import type { Input, Output, Processor } from "../src/core/processor.ts";
-import { NodeDriver } from "../src/driver/driver.ts";
+import { DEFAULT_STOP_GRACE_MS, NodeDriver } from "../src/driver/driver.ts";
 import type { BlobStore, Transport } from "../src/driver/platform.ts";
 import type { NodeAddress } from "../src/types.ts";
 import {
@@ -102,6 +104,41 @@ function setup(
   return { network, clock, logger, driver };
 }
 
+/** A promise with its settlers, to hold a send, read or write open. */
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** A transport wrapper whose sends stay open until the test settles them. */
+function holdSends() {
+  const sends: ReturnType<typeof deferred<void>>[] = [];
+  const wrap = (inner: Transport): Transport => ({
+    listen: inner.listen,
+    send() {
+      const held = deferred();
+      sends.push(held);
+      return held.promise;
+    },
+  });
+  return { sends, wrap };
+}
+
+/** Whether `promise` has resolved, after queued work has run. */
+async function isResolved(promise: Promise<unknown>): Promise<boolean> {
+  let resolved = false;
+  void promise.then(() => {
+    resolved = true;
+  });
+  await settle();
+  return resolved;
+}
+
 describe("NodeDriver", () => {
   test("feeds started with the bound port before any frame", async () => {
     const processor = new ScriptedProcessor();
@@ -138,7 +175,7 @@ describe("NodeDriver", () => {
     await driver.start(0);
 
     expect(started).toHaveLength(3);
-    await driver.stop();
+    await driver.stop(0);
   });
 
   test("feeds sendFailed when a send is rejected", async () => {
@@ -220,7 +257,7 @@ describe("NodeDriver", () => {
     const { driver } = setup(processor, undefined, blobStore);
 
     await driver.start(0);
-    await driver.stop();
+    await driver.stop(0);
     finish();
     await settle();
 
@@ -281,7 +318,7 @@ describe("NodeDriver", () => {
     const { driver } = setup(processor, undefined, blobStore);
 
     await driver.start(0);
-    await driver.stop();
+    await driver.stop(0);
     finish(BLOB);
     await settle();
 
@@ -334,6 +371,205 @@ describe("NodeDriver", () => {
 
     expect(processor.kinds).toEqual(["started"]);
     // The port is free again.
+    await network.createTransport(NODE_IP).listen(41_000, () => {});
+  });
+
+  test.each([
+    ["D1", "writeBlob", writeBlob, "writeBlobResult"],
+    ["D2", "readBlob", readBlob, "readBlobResult"],
+  ] as const)("%s stop during a %s feeds its result and waits for the sends it triggers", async (_id, _name, output, result) => {
+    const write = deferred();
+    const read = deferred<Uint8Array>();
+    const processor = new ScriptedProcessor((input) => {
+      if (input.kind === "started") return [output()];
+      return input.kind === result ? [send(PEER), send(OTHER)] : [];
+    });
+    const { blobStore } = recordingBlobStore(() => write.promise, () => read.promise);
+    const { sends, wrap } = holdSends();
+    const { clock, driver } = setup(processor, wrap, blobStore);
+
+    await driver.start(0);
+    const stopping = driver.stop();
+    expect(await isResolved(stopping)).toBe(false);
+
+    write.resolve();
+    read.resolve(BLOB);
+    expect(await isResolved(stopping)).toBe(false);
+    expect(processor.kinds).toEqual(["started", result]);
+    expect(sends).toHaveLength(2);
+
+    sends[0]?.resolve();
+    expect(await isResolved(stopping)).toBe(false);
+    sends[1]?.resolve();
+    expect(await isResolved(stopping)).toBe(true);
+    // The grace timer went with the drain.
+    expect(clock.armed()).toBe(0);
+  });
+
+  test("D3 stop waits for a send in flight, and a rejected send still feeds sendFailed", async () => {
+    const processor = new ScriptedProcessor((input) => (input.kind === "started" ? [send(PEER)] : []));
+    const { sends, wrap } = holdSends();
+    const { driver } = setup(processor, wrap);
+
+    await driver.start(0);
+    const stopping = driver.stop();
+    expect(await isResolved(stopping)).toBe(false);
+
+    sends[0]?.reject(new Error("refused"));
+    expect(await isResolved(stopping)).toBe(true);
+    expect(processor.kinds).toEqual(["started", "sendFailed"]);
+  });
+
+  test("D4 a draining node ignores frames and timeouts, closes its listener and arms no timer", async () => {
+    const processor = new ScriptedProcessor((input) => (input.kind === "started" ? [send(PEER), send(OTHER)] : []));
+    const { sends, wrap } = holdSends();
+    let deliver!: () => void;
+    const { clock, network, driver } = setup(processor, (inner) => ({
+      send: wrap(inner).send,
+      listen(port, onFrame) {
+        deliver = () => onFrame(BYTES, PEER);
+        return inner.listen(port, onFrame);
+      },
+    }));
+    processor.deadline = clock.now() + 100;
+
+    await driver.start(0);
+    const stopping = driver.stop();
+    // Only the grace timer is left.
+    expect(clock.armed()).toBe(1);
+    await settle();
+    await network.createTransport(NODE_IP).listen(41_000, () => {});
+
+    deliver();
+    sends[0]?.reject(new Error("refused"));
+    await settle();
+    // Handling that result must not arm the processor's timer again.
+    expect(clock.armed()).toBe(1);
+    clock.advance(1_000);
+    expect(processor.kinds).toEqual(["started", "sendFailed"]);
+
+    sends[1]?.resolve();
+    await stopping;
+    expect(clock.armed()).toBe(0);
+  });
+
+  test("D5 stop gives up after the grace period, warns once and drops later results", async () => {
+    const write = deferred();
+    const read = deferred<Uint8Array>();
+    const processor = new ScriptedProcessor((input) =>
+      input.kind === "started" ? [send(PEER), writeBlob(), readBlob()] : [],
+    );
+    const { blobStore } = recordingBlobStore(() => write.promise, () => read.promise);
+    const { sends, wrap } = holdSends();
+    const { clock, logger, driver } = setup(processor, wrap, blobStore);
+
+    await driver.start(0);
+    const stopping = driver.stop();
+    expect(DEFAULT_STOP_GRACE_MS).toBe(10_000);
+    clock.advance(DEFAULT_STOP_GRACE_MS - 1);
+    expect(await isResolved(stopping)).toBe(false);
+    clock.advance(1);
+    expect(await isResolved(stopping)).toBe(true);
+
+    write.resolve();
+    read.resolve(BLOB);
+    sends[0]?.reject(new Error("refused"));
+    await settle();
+    expect(processor.kinds).toEqual(["started"]);
+    expect(logger.entries).toEqual([
+      { level: "warn", message: "stop cut off unfinished work", meta: { writes: 1, reads: 1, sends: 1 } },
+    ]);
+  });
+
+  test("D6 a stop output waits for a send listed after it and does not re-arm the timer", async () => {
+    const processor = new ScriptedProcessor((input) =>
+      input.kind === "started" ? [{ kind: "stop" }, send(PEER)] : [],
+    );
+    const { sends, wrap } = holdSends();
+    const { clock, driver } = setup(processor, wrap);
+    processor.deadline = clock.now() + 100;
+
+    await driver.start(0);
+    expect(await isResolved(driver.closed)).toBe(false);
+    expect(clock.armed()).toBe(1);
+
+    sends[0]?.resolve();
+    expect(await isResolved(driver.closed)).toBe(true);
+    expect(clock.armed()).toBe(0);
+    expect(processor.kinds).toEqual(["started"]);
+  });
+
+  test("D7 stop(0) resolves without waiting and without a warning", async () => {
+    const write = deferred();
+    const processor = new ScriptedProcessor((input) => (input.kind === "started" ? [send(PEER), writeBlob()] : []));
+    const { blobStore } = recordingBlobStore(() => write.promise);
+    const { wrap } = holdSends();
+    const { clock, logger, driver } = setup(processor, wrap, blobStore);
+
+    await driver.start(0);
+    const stopping = driver.stop(0);
+    write.resolve();
+    await stopping;
+
+    expect(processor.kinds).toEqual(["started"]);
+    expect(clock.armed()).toBe(0);
+    expect(logger.entries).toEqual([]);
+  });
+
+  test.each([
+    ["put", DEFAULT_PUT_TIMEOUT_MS],
+    ["get", DEFAULT_GET_TIMEOUT_MS],
+  ] as const)("D7 a failed %s returns at once, not after the grace period", async (call, timeoutMs) => {
+    const network = createMemoryNetwork();
+    const clock = createManualClock();
+    const { wrap } = holdSends();
+    const transport = wrap(network.createTransport(NODE_IP));
+    const client = createClient({ dns: PEER, transport, clock, logger: createRecordingLogger() });
+
+    const done = call === "put" ? client.put(BLOB_NAME, BLOB) : client.get(BLOB_NAME);
+    const failure = done.then(() => "resolved", () => "rejected");
+    await settle();
+    clock.advance(timeoutMs);
+
+    // The clock does not move again, so waiting for the open send would hang.
+    expect(await failure).toBe("rejected");
+    expect(clock.armed()).toBe(0);
+  });
+
+  test("D8 every stop call and closed resolve together, and a later stop(0) does not cut the drain", async () => {
+    const processor = new ScriptedProcessor((input) => (input.kind === "started" ? [send(PEER)] : []));
+    const { sends, wrap } = holdSends();
+    const { driver } = setup(processor, wrap);
+
+    await driver.start(0);
+    const all = Promise.all([driver.stop(), driver.stop(0), driver.closed]);
+    expect(await isResolved(all)).toBe(false);
+
+    sends[0]?.resolve();
+    expect(await isResolved(all)).toBe(true);
+  });
+
+  test("D8 stop while listen is still resolving closes the server", async () => {
+    const gate = deferred();
+    const processor = new ScriptedProcessor();
+    const { network, driver } = setup(processor, (inner) => ({
+      send: inner.send,
+      async listen(port, onFrame) {
+        await gate.promise;
+        return inner.listen(port, onFrame);
+      },
+    }));
+
+    const starting = driver.start(0);
+    const stopping = driver.stop();
+    expect(await isResolved(stopping)).toBe(false);
+
+    gate.resolve();
+    await Promise.all([starting, stopping, driver.stop()]);
+    // A start after the stop binds nothing.
+    await driver.start(0);
+
+    expect(processor.kinds).toEqual([]);
     await network.createTransport(NODE_IP).listen(41_000, () => {});
   });
 });

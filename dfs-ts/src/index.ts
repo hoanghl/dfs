@@ -25,5 +25,5 @@ export type { MasterOptions } from "./core/master.js";
 export type { Input, Output, Processor } from "./core/processor.js";
 export { StorageProcessor } from "./core/storage.js";
 
-export { NodeDriver } from "./driver/driver.js";
+export { DEFAULT_STOP_GRACE_MS, NodeDriver } from "./driver/driver.js";
 export type { BlobStore, Clock, Logger, Server, Timer, Transport } from "./driver/platform.js";
