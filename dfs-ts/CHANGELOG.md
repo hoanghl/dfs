@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Codec for `GracefulShutdown` (17): an empty payload, and any payload bytes return a `ProtocolError` value. No role acts on the packet yet, so a node now ignores it instead of logging `unknown_packet`.
+
 ## 0.1.4 — 2026-12-22
 
 - `createClient(...).get(name)` reads a file: asks DNS for the Master, asks the Master for a recorded holder, requests the file and returns a fresh copy of its bytes on its own listener; it rejects on an invalid name, no Master or holder, a reply for another file, a failed send, an out-of-range `timeoutMs` or a timeout (default `DEFAULT_GET_TIMEOUT_MS` = 30 s), and nothing is retried. This adds a required `get` member to the `Client` interface, and `put` now also rejects an out-of-range `timeoutMs`. `get` requires 0.1.4 nodes: 0.1.3 Masters ignore read requests, so it times out until they are upgraded. End-to-end read test on the memory network (`test/read.test.ts`); README status is M1.5.

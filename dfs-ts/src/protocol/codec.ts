@@ -33,6 +33,7 @@ import {
   createClientUpload,
   createClientUploadAck,
   createDataNodeSendData,
+  createGracefulShutdown,
   createHeartbeat,
   createHeartbeatAck,
   createNotify,
@@ -195,6 +196,9 @@ function encodePayload(packet: Packet): Uint8Array {
     }
     case PacketId.SendReplicaAck: {
       return encodeName(packet.name);
+    }
+    case PacketId.GracefulShutdown: {
+      return new Uint8Array(0);
     }
   }
 }
@@ -405,6 +409,13 @@ export function decode(frame: Uint8Array): Result<Packet, ProtocolError> {
         return wrongSize(packetId, "ClientUploadAck", [0], payloadSize);
       }
       return ok(createClientUploadAck());
+    }
+
+    case PacketId.GracefulShutdown: {
+      if (payloadSize !== 0) {
+        return wrongSize(packetId, "GracefulShutdown", [0], payloadSize);
+      }
+      return ok(createGracefulShutdown());
     }
 
     case PacketId.Notify: {
