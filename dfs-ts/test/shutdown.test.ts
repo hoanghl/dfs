@@ -264,4 +264,25 @@ describe("Graceful shutdown", () => {
     expect(clientLog.entries.map((entry) => entry.message)).toEqual(["client stored file"]);
     await stop();
   });
+
+  test("D15 a Data node told to stop while reading a blob for replication still sends the replica", async () => {
+    const held = holdableStore();
+    const { catalog, client, data, send, stop } = await cluster([held.store, createMemoryBlobStore()]);
+    const node = data[0] as NodeDriver;
+    const release = held.hold("read");
+
+    await client.put("a.txt", BYTES);
+    await settle();
+    expect(held.started.read).toBe(1);
+    await send(DATA_1);
+    expect(await isResolved(node.closed)).toBe(false);
+    expect(catalog.holders("a.txt")).toEqual([DATA_1]);
+
+    release();
+    await node.closed;
+    await settle();
+
+    expect(catalog.holders("a.txt")).toEqual([DATA_1, DATA_2]);
+    await stop();
+  });
 });
