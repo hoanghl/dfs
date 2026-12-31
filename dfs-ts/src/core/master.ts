@@ -19,6 +19,9 @@
  * `SendReplicaAck` from its IP records it. Read requests are answered with a
  * recorded holder only, and a Data node's read ack is logged without recording
  * a holder or starting replication.
+ *
+ * `GracefulShutdown` asks the driver to stop. The packet carries no sender
+ * check, and no node is told that another one stopped (M2.2).
  */
 
 import { encode } from "../protocol/codec.js";
@@ -158,6 +161,11 @@ export class MasterProcessor implements Processor {
         return this.onClientRequestAck(packet, input);
       case PacketId.SendReplicaAck:
         return this.onSendReplicaAck(packet, input);
+      case PacketId.GracefulShutdown:
+        return [
+          { kind: "log", level: "info", message: "master stopping on request", meta: { peer: input.peer } },
+          { kind: "stop" },
+        ];
       default:
         return [];
     }

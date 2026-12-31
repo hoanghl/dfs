@@ -8,6 +8,10 @@
  * to the Master learned from `AskIpAck`, never to the frame's peer, whose port
  * is ephemeral. Pure and synchronous: the retry is a deadline the driver turns
  * into a `timeout` input.
+ *
+ * `GracefulShutdown` asks the driver to stop, which finishes the reads, writes
+ * and sends already started. On a combined node only this role asks: the
+ * storage processor leaves the packet alone. The packet carries no sender check.
  */
 
 import { ipv4ToBytes } from "../protocol/bytes.js";
@@ -109,6 +113,11 @@ export class DataProcessor implements Processor {
         return this.onAskIpAck(packet, input.now);
       case PacketId.Heartbeat:
         return this.onHeartbeat(input);
+      case PacketId.GracefulShutdown:
+        return [
+          { kind: "log", level: "info", message: "data stopping on request", meta: { peer: input.peer } },
+          { kind: "stop" },
+        ];
       default:
         return [];
     }
