@@ -5,7 +5,8 @@
  * three role processors of M1.1 (initialization), the Master and Data options
  * of M1.2 (heartbeat), `CombinedProcessor`, the `Catalog`, `StorageProcessor`
  * and `createClient` of M1.3, replica sets and Master-driven replication of
- * M1.4, client reads and writes of M1.5 and the types they are built on.
+ * M1.4, client reads and writes of M1.5, graceful shutdown of M1.6 and the
+ * types they are built on.
  */
 
 export type { NodeAddress, NodeConfig, Role } from "./types.js";

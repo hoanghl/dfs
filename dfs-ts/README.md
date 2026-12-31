@@ -2,7 +2,7 @@
 
 Home of the DFS rewrite. The directory is `dfs-ts/`; the library is **`dfs-core`**, imported by `dfs-cli` and `xbutler-fe`. It is published to GitHub Packages as `@hoanghl/dfs-core`.
 
-Status: **M1.5** (read). The wire codec, `NodeDriver`, the DNS, Master, Data and storage processors and `createClient` are in: a Data node joins the cluster through DNS and answers the Master's heartbeats, `client.put` stores a file on the Data node the Master picks, the Master has a second Data node copy it, and `client.get` reads a file from a recorded holder. `dfs-cli` supplies the first Node TCP adapter.
+Status: **M1.6** (graceful shutdown). The wire codec, `NodeDriver`, the DNS, Master, Data and storage processors and `createClient` are in: a Data node joins the cluster through DNS and answers the Master's heartbeats, `client.put` stores a file on the Data node the Master picks, the Master has a second Data node copy it, and `client.get` reads a file from a recorded holder. On `GracefulShutdown` a DNS, Master or Data node closes its listener, finishes the work it has started and resolves `NodeDriver.closed`. `dfs-cli` supplies the first Node TCP adapter.
 
 ## Install
 
@@ -19,7 +19,7 @@ Apps, including `dfs-cli` in this repo, install the published package:
 3. Pin an exact version in the app's `package.json`. The `npm:` alias keeps `import … from "dfs-core"` unchanged:
 
    ```jsonc
-   "dependencies": { "dfs-core": "npm:@hoanghl/dfs-core@0.1.4" }
+   "dependencies": { "dfs-core": "npm:@hoanghl/dfs-core@0.1.5" }
    ```
 
 4. Export `GITHUB_PACKAGES_TOKEN` and run `bun install`. Cloud builds (EAS, CI) need it as a secret of the same name.

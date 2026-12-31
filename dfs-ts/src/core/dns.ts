@@ -5,6 +5,9 @@
  * member only when the sender notifies as master. Pure and synchronous: each
  * input returns the sends and logs it caused. The cluster is injected so tests
  * can inspect it and M2 can serialize it.
+ *
+ * `GracefulShutdown` asks the driver to stop, where the Rust DNS logs an
+ * unsupported packet and keeps running. The packet carries no sender check.
  */
 
 import { encode } from "../protocol/codec.js";
@@ -45,6 +48,11 @@ export class DnsProcessor implements Processor {
         return this.onAskIp(packet, input);
       case PacketId.Notify:
         return this.onNotify(packet, input);
+      case PacketId.GracefulShutdown:
+        return [
+          { kind: "log", level: "info", message: "dns stopping on request", meta: { peer: input.peer } },
+          { kind: "stop" },
+        ];
       default:
         return [];
     }
