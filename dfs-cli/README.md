@@ -8,7 +8,7 @@ Bun + TypeScript command-line interface for the DFS cluster. Status: `dfs serve`
 dfs serve --role <dns|master|data> [options]
 ```
 
-It runs one node in the foreground until Ctrl+C or SIGTERM. Run `dfs serve --help` for the options.
+It runs one node in the foreground until Ctrl+C, SIGTERM or a GracefulShutdown packet (packet 17) from any peer. Run `dfs serve --help` for the options.
 
 On one host, in three terminals (from source, write `bun run dev --` in place of `dfs`):
 
@@ -24,6 +24,7 @@ To run two Data nodes on the same host, give the second one its own port and dir
 dfs serve --role data --dns 127.0.0.1:7889 --ip 127.0.0.1 --port 7891 --data-dir ./data-2
 ```
 
+- **Stopping drains first.** Ctrl+C, SIGTERM and packet 17 stop accepting new frames and finish in-flight work, waiting at most 10 s; a second Ctrl+C kills the process at once. `dfs serve` exits 0 after the drain.
 - **Start DNS first.** A Master or Data node that cannot reach DNS logs `send failed` and does not try again; restart it. A Data node started before the Master does keep asking.
 - **A write is replicated once.** After a Data node stores an upload, the Master copies it to a second Data node, so both `--data-dir`s hold the file. With only one Data node, no copy is made.
 - **The Data node stores uploads under `--data-dir`** (default `./data`). It creates the directory on the first write and keeps files flat under it. That is where a stored file ends up.
