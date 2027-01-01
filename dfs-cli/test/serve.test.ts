@@ -167,7 +167,10 @@ describe("dfs serve", () => {
     }
   });
 
-  test("P20 an abort during an upload lets put exit 0 and the Master record the file", async () => {
+  test.each<[string, (data: ReturnType<typeof track>, port: number) => Promise<void> | void]>([
+    ["P20 an abort", (data) => void data.stop()],
+    ["P21 GracefulShutdown", (_data, port) => sendFrame(port, GRACEFUL_SHUTDOWN)],
+  ])("%s during an upload lets put exit 0 and the Master record the file", async (_name, stop) => {
     const root = await tempRoot();
     const bytes = Uint8Array.from({ length: 4096 }, (_, index) => (index * 17) % 256);
     const source = join(root, "source.bin");
@@ -194,6 +197,10 @@ describe("dfs serve", () => {
     );
     const dataPort = await data.port();
     await waitFor(() => master.logged('master recorded member {"address":{"ip":"127.0.0.1","port":' + dataPort));
+    let exited = false;
+    void data.exit.then(() => {
+      exited = true;
+    });
 
     const { io, out, err } = capture();
     const put = run(["put", source, "--dns", at, "--host", HOST], io);
@@ -202,55 +209,12 @@ describe("dfs serve", () => {
     void put.then(() => {
       putDone = true;
     });
-    const dataExit = data.stop();
+    await stop(data, dataPort);
     await Bun.sleep(20);
-    expect(putDone).toBe(false);
-
-    held.release();
-    expect(await put).toBe(0);
-    expect(out).toEqual([`dfs put: stored source.bin (${bytes.length} bytes) on 127.0.0.1:${dataPort}`]);
-    expect(err.join("\n")).not.toContain("WARN");
-    await waitFor(() => master.logged('master recorded file {"name":"source.bin"'));
-    expect(await dataExit).toBe(0);
-  });
-
-  test("P21 GracefulShutdown during an upload lets put exit 0 and the Master record the file", async () => {
-    const root = await tempRoot();
-    const bytes = Uint8Array.from({ length: 4096 }, (_, index) => (index * 19) % 256);
-    const source = join(root, "source.bin");
-    await writeFile(source, bytes);
-    const dataDir = join(root, "store");
-    const held = holdWrites(nodePlatform.createBlobStore(dataDir));
-    const platform: Platform = { ...nodePlatform, createBlobStore: () => held.store };
-
-    const dns = start("--role", "dns", "--port", "0");
-    const at = `127.0.0.1:${await dns.port()}`;
-    const master = start("--role", "master", "--dns", at, "--port", "0");
-    const data = startWith(
-      createServeCommand(platform),
-      "--role",
-      "data",
-      "--dns",
-      at,
-      "--ip",
-      HOST,
-      "--port",
-      "0",
-      "--data-dir",
-      dataDir,
-    );
-    const dataPort = await data.port();
-    await waitFor(() => master.logged('master recorded member {"address":{"ip":"127.0.0.1","port":' + dataPort));
-
-    const { io, out, err } = capture();
-    const put = run(["put", source, "--dns", at, "--host", HOST], io);
-    await held.started;
-    let putDone = false;
-    void put.then(() => {
-      putDone = true;
-    });
-    await sendFrame(dataPort, GRACEFUL_SHUTDOWN);
-    await Bun.sleep(20);
+    // The node has begun to stop, but `serve` must not return before the write is done:
+    // `main.ts` exits as soon as it does, which would lose both acks.
+    expect(await refuses(dataPort)).toBe(true);
+    expect(exited).toBe(false);
     expect(putDone).toBe(false);
 
     held.release();
