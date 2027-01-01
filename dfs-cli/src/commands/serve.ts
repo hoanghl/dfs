@@ -176,11 +176,19 @@ function startupLine(options: ServeOptions, port: number | null): string {
   return `dfs serve: ${options.role} listening on ${options.host}:${port ?? options.port}${dns}`;
 }
 
-/** Resolves when `signal` aborts; without a signal it never does. */
-function aborted(signal: AbortSignal | undefined): Promise<void> {
+/** Resolves when `signal` aborts or `closed` settles, whichever comes first. */
+function waitForStop(signal: AbortSignal | undefined, closed: Promise<void>): Promise<void> {
   return new Promise((resolve) => {
-    if (signal?.aborted) resolve();
-    else signal?.addEventListener("abort", () => resolve(), { once: true });
+    const done = () => {
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    signal?.addEventListener("abort", done, { once: true });
+    void closed.then(done);
   });
 }
 
@@ -215,7 +223,7 @@ export function createServeCommand(platform: Platform): Command {
       // A failed bind rejects here, and `run()` turns that into exit code 1.
       await driver.start(options.port);
       io.out(startupLine(options, tcp.boundPort()));
-      await aborted(io.signal);
+      await waitForStop(io.signal, driver.closed);
       await driver.stop();
       return 0;
     },

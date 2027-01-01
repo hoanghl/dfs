@@ -8,7 +8,7 @@ Bun + TypeScript command-line interface for the DFS cluster. Status: `dfs serve`
 dfs serve --role <dns|master|data> [options]
 ```
 
-It runs one node in the foreground until Ctrl+C or SIGTERM. Run `dfs serve --help` for the options.
+It runs one node in the foreground until Ctrl+C, SIGTERM or a GracefulShutdown packet (packet 17) from any peer. Run `dfs serve --help` for the options.
 
 On one host, in three terminals (from source, write `bun run dev --` in place of `dfs`):
 
@@ -24,8 +24,11 @@ To run two Data nodes on the same host, give the second one its own port and dir
 dfs serve --role data --dns 127.0.0.1:7889 --ip 127.0.0.1 --port 7891 --data-dir ./data-2
 ```
 
+- **Stopping drains first.** Ctrl+C, SIGTERM and packet 17 stop accepting new frames and finish in-flight work, waiting at most 10 s; pressing Ctrl+C twice kills the process at once. After SIGTERM or packet 17 the first Ctrl+C changes nothing and the drain goes on. `dfs serve` exits 0 after the drain.
 - **Start DNS first.** A Master or Data node that cannot reach DNS logs `send failed` and does not try again; restart it. A Data node started before the Master does keep asking.
 - **A write is replicated once.** After a Data node stores an upload, the Master copies it to a second Data node, so both `--data-dir`s hold the file. With only one Data node, no copy is made.
+- **Stopping a Data node can leave one copy.** A node stopped during or right after an upload may never send its replica, even after it restarts. `get` also fails while a file's first holder is down, even if another node has a copy.
+- **Stopping a Data node makes most new uploads fail.** The Master does not notice that a node is down and soon picks it for every new file, even when other Data nodes are running. Restart the node with the same `--ip`, `--port` and `--data-dir`; uploads and reads then work again.
 - **The Data node stores uploads under `--data-dir`** (default `./data`). It creates the directory on the first write and keeps files flat under it. That is where a stored file ends up.
 - **A failed send is not retried.** Data logs `data notified master` before the send settles, so a reachable DNS that names an unreachable Master leaves `send failed` beside that success line until you restart the Data node.
 - **Across machines**, give `--dns` the DNS host's LAN IP, even to a Master on that host: DNS records the Master's address from the connection, and `127.0.0.1` is useless to other machines.
